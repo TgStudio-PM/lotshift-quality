@@ -216,6 +216,8 @@ function openImport() {
   ++importRequest;
   csvText = "";
   $("file").value = "";
+  $("encoding").value = "utf-8";
+  $("excerpt").hidden = true;
   $("confirmImport").disabled = true;
   $("preview").textContent = "尚未选择数据";
   $("dialog").showModal();
@@ -225,11 +227,14 @@ async function preview(read) {
   csvText = "";
   $("confirmImport").disabled = true;
   $("preview").textContent = "正在读取…";
+  $("excerpt").hidden = true;
   try {
     const value = await read();
     const result = await api("/api/preview", { csv: value });
     if (token !== importRequest) return;
     csvText = value;
+    $("excerpt").textContent = value.slice(0, 600).split(/\r\n|\r|\n/).slice(0, 4).join("\n");
+    $("excerpt").hidden = false;
     $("preview").textContent =
       "新增 " +
       result.added +
@@ -243,16 +248,30 @@ async function preview(read) {
     if (token === importRequest) $("preview").textContent = e.message;
   }
 }
-$("file").onchange = () => {
-  const f = $("file").files[0];
-  if (f) preview(() => f.text());
-};
-$("sample").onclick = () =>
+function previewFile() {
+  const file = $("file").files[0];
+  if (!file) return;
+  const encoding = $("encoding").value;
+  preview(async () => {
+    const bytes = await file.arrayBuffer();
+    try {
+      return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+    } catch {
+      throw Error("文件与所选编码不匹配。请核对导出编码后重新选择，或将原表另存为 UTF-8 CSV。");
+    }
+  });
+}
+$("file").onchange = previewFile;
+$("encoding").onchange = previewFile;
+$("sample").onclick = () => {
+  $("file").value = "";
+  $("encoding").value = "utf-8";
   preview(async () => {
     const r = await fetch("/sample.csv");
     if (!r.ok) throw Error("示例读取失败");
     return r.text();
   });
+};
 $("import").onclick = openImport;
 $("confirmImport").onclick = async () => {
   $("confirmImport").disabled = true;

@@ -71,7 +71,13 @@
         <button aria-label="关闭" class="close">×</button>
       </form>
       <div class="dialog-body">
-        <p>选择 UTF-8 CSV 预览新增记录和异常数。同号同内容会自动跳过。</p>
+        <p>选择抽检表，核对预览中的中文和新增记录数。同号同内容会自动跳过。</p>
+        <label class="encoding">文件编码
+          <select id="encoding">
+            <option value="utf-8">UTF-8</option>
+            <option value="gb18030">GB18030 / GBK</option>
+          </select>
+        </label>
         <div class="actions">
           <label class="btn file"
             >选择 CSV<input
@@ -82,6 +88,7 @@
           ><a href="/sample.csv" download="shift.csv">下载模板</a>
         </div>
         <p id="preview" role="status">尚未选择数据</p>
+        <pre id="excerpt" aria-label="文件开头" hidden></pre>
         <button class="primary" id="confirmImport" disabled>确认导入</button>
       </div>
     </dialog>

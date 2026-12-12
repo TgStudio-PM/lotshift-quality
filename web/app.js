@@ -1,0 +1,281 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const escapeText = (v) =>
+  String(v ?? "").replace(
+    /[&<>"']/g,
+    (ch) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        ch
+      ],
+  );
+const badge = (state) =>
+  '<span class="badge ' +
+  (state === "待复检" ? "bad" : state === "复检未过" ? "fail" : "") +
+  '">' +
+  escapeText(state) +
+  "</span>";
+const open = (row) => row.defective > 0 && row.state !== "已结单";
+let rows = [],
+  selected = "",
+  page = 0,
+  detailRequest = 0,
+  importRequest = 0,
+  csvText = "";
+async function api(path, data) {
+  const res = await fetch(
+    path,
+    data === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+        },
+  );
+  const result = await res.json();
+  if (!res.ok) throw Error(result.error || "读取失败，请刷新");
+  return result;
+}
+function notice(message) {
+  $("flash").textContent = message;
+}
+async function refresh() {
+  rows = await api("/api/records");
+  const old = $("line").value;
+  const lines = [...new Set(rows.map((r) => r.line))].sort();
+  $("line").replaceChildren(
+    new Option("全部产线", ""),
+    ...lines.map((x) => new Option(x, x)),
+  );
+  if (lines.includes(old)) $("line").value = old;
+  await draw();
+}
+async function draw() {
+  const line = $("line").value,
+    term = $("search").value.trim().toLowerCase(),
+    scope = $("scope").value;
+  const group = rows.filter((r) => !line || r.line === line);
+  $("total").textContent = group.length;
+  for (const [id, state] of Object.entries({
+    pending: "待复检",
+    failed: "复检未过",
+    ready: "待确认",
+  }))
+    $(id).textContent = group.filter((r) => r.state === state).length;
+  $("export").href = "/handoff.csv?line=" + encodeURIComponent(line);
+  const filtered = group.filter(
+    (r) =>
+      (scope === "all" ||
+        (scope === "open" ? open(r) : r.state === "已结单")) &&
+      (r.lot + " " + r.record_id).toLowerCase().includes(term),
+  );
+  page = Math.max(0, Math.min(page, Math.ceil(filtered.length / 20) - 1));
+  const view = filtered.slice(page * 20, page * 20 + 20);
+  if (!view.some((r) => r.record_id === selected))
+    selected = view[0]?.record_id || "";
+  $("records").replaceChildren();
+  if (!view.length) {
+    const box = document.createElement("div");
+    box.className = "empty";
+    box.textContent = rows.length
+      ? "当前条件下没有记录。可切换范围或搜索其他批次。"
+      : "本工位尚无抽检记录。导入本班 CSV，或载入示例体验复检流程。";
+    if (!rows.length) {
+      const b = document.createElement("button");
+      b.textContent = "选择抽检数据";
+      b.onclick = openImport;
+      box.append(b);
+    }
+    $("records").append(box);
+  }
+  for (const r of view) {
+    const b = document.createElement("button");
+    b.className = "record" + (r.record_id === selected ? " selected" : "");
+    b.setAttribute("aria-pressed", String(r.record_id === selected));
+    b.innerHTML =
+      '<span class="row-top"><b>' +
+      escapeText(r.lot) +
+      "</b>" +
+      badge(r.state) +
+      "</span><p>" +
+      [r.line, r.record_id, r.defect || "抽检无异常"]
+        .map(escapeText)
+        .join(" · ") +
+      "</p>";
+    b.onclick = () => {
+      selected = r.record_id;
+      draw().catch((e) => notice(e.message));
+    };
+    $("records").append(b);
+  }
+  if (filtered.length > 20) {
+    const box = document.createElement("div");
+    box.className = "filters";
+    for (const [caption, step, disabled] of [
+      ["上一页", -1, page === 0],
+      ["下一页", 1, (page + 1) * 20 >= filtered.length],
+    ]) {
+      const b = document.createElement("button");
+      b.textContent = caption;
+      b.disabled = disabled;
+      b.onclick = () => {
+        page += step;
+        draw().catch((e) => notice(e.message));
+      };
+      box.append(b);
+    }
+    box.append(
+      document.createTextNode(
+        page + 1 + " / " + Math.ceil(filtered.length / 20),
+      ),
+    );
+    $("records").append(box);
+  }
+  const request = ++detailRequest;
+  const r = view.find((row) => row.record_id === selected);
+  if (!r) {
+    $("detail").innerHTML =
+      '<div class="empty">选择一条抽检记录查看批次和处置历史。</div>';
+    return;
+  }
+  $("detail").textContent = "正在读取…";
+  const events = await api("/api/events?id=" + encodeURIComponent(selected));
+  if (request !== detailRequest) return;
+  const history = events
+    .map(
+      (e) =>
+        "<li><b>" +
+        escapeText(e.operator) +
+        "</b> · " +
+        (e.kind === "close"
+          ? "确认结单"
+          : "复检 " + e.sampled + " 件，不良 " + e.defective + " 件") +
+        "<br>" +
+        escapeText(e.note) +
+        '<br><span class="small">' +
+        escapeText(new Date(e.created).toLocaleString()) +
+        "</span></li>",
+    )
+    .join("");
+  $("detail").innerHTML =
+    '<div class="content"><div class="row-top"><h3>' +
+    escapeText(r.lot) +
+    "</h3>" +
+    badge(r.state) +
+    '</div><p class="small">' +
+    [r.inspected_on, r.line, r.shift, r.record_id, r.inspector]
+      .map(escapeText)
+      .join(" · ") +
+    "</p><p>首检 " +
+    r.sampled +
+    " 件，发现 " +
+    r.defective +
+    " 件不良。" +
+    escapeText(r.defect) +
+    "</p><h4>处置历史</h4>" +
+    (history
+      ? '<ol class="history">' + history + "</ol>"
+      : '<p class="small">暂无后续处置。</p>') +
+    "</div>";
+  if (!open(r)) return;
+  const form = document.createElement("form");
+  form.className = "action-form";
+  form.innerHTML =
+    '<label>经办人<input name="operator" required maxlength="80"></label><div class="pair"><label>复检件数<input type="number" min="1" max="1000000" name="sampled"></label><label>复检不良数<input type="number" min="0" name="defective"></label></div><label>处置说明<textarea name="note" rows="2" maxlength="500" required></textarea></label><div class="actions"><button class="primary" name="op" value="recheck">登记复检</button>' +
+    (r.state === "待确认"
+      ? '<button name="op" value="close">确认结单</button>'
+      : "") +
+    "</div>";
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const action = e.submitter?.value || "recheck";
+    const data = Object.fromEntries(new FormData(form));
+    if (action === "recheck" && (!data.sampled || !data.defective)) {
+      notice("请填写复检件数和不良数");
+      return;
+    }
+    for (const b of form.querySelectorAll("button")) b.disabled = true;
+    try {
+      const result = await api("/api/action", {
+        ...data,
+        id: r.record_id,
+        revision: r.revision,
+        action,
+      });
+      notice(r.record_id + " 已更新为" + result.state);
+      await refresh();
+    } catch (err) {
+      notice(err.message);
+    } finally {
+      for (const b of form.querySelectorAll("button")) b.disabled = false;
+    }
+  };
+  $("detail").firstElementChild.append(form);
+}
+function openImport() {
+  ++importRequest;
+  csvText = "";
+  $("file").value = "";
+  $("confirmImport").disabled = true;
+  $("preview").textContent = "尚未选择数据";
+  $("dialog").showModal();
+}
+async function preview(read) {
+  const token = ++importRequest;
+  csvText = "";
+  $("confirmImport").disabled = true;
+  $("preview").textContent = "正在读取…";
+  try {
+    const value = await read();
+    const result = await api("/api/preview", { csv: value });
+    if (token !== importRequest) return;
+    csvText = value;
+    $("preview").textContent =
+      "新增 " +
+      result.added +
+      " 条 · 异常 " +
+      result.issues +
+      " 条 · 已有 " +
+      result.repeated +
+      " 条";
+    $("confirmImport").disabled = result.added === 0;
+  } catch (e) {
+    if (token === importRequest) $("preview").textContent = e.message;
+  }
+}
+$("file").onchange = () => {
+  const f = $("file").files[0];
+  if (f) preview(() => f.text());
+};
+$("sample").onclick = () =>
+  preview(async () => {
+    const r = await fetch("/sample.csv");
+    if (!r.ok) throw Error("示例读取失败");
+    return r.text();
+  });
+$("import").onclick = openImport;
+$("confirmImport").onclick = async () => {
+  $("confirmImport").disabled = true;
+  try {
+    const result = await api("/api/import", { csv: csvText });
+    $("dialog").close();
+    notice(
+      "已导入 " +
+        result.added +
+        " 条抽检记录，新增 " +
+        result.issues +
+        " 张复检单。",
+    );
+    page = 0;
+    await refresh();
+  } catch (e) {
+    $("preview").textContent = e.message;
+  }
+};
+for (const id of ["line", "scope", "search"])
+  $(id).addEventListener("input", () => {
+    page = 0;
+    draw().catch((e) => notice(e.message));
+  });
+$("reload").onclick = () => refresh().catch((e) => notice(e.message));
+refresh().catch((e) => notice(e.message));

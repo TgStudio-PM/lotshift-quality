@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Lotshift · 质检交班台</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="icon" href="/favicon.svg" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap head">
+        <div class="brand">
+          <span class="mark" aria-hidden="true">L</span> LOTSHIFT
+          <span class="divider"></span><span class="brand-cn">产线质量</span>
+        </div>
+        <button id="reload" class="ghost">刷新记录</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="title">
+        <div>
+          <h1>质检交班台</h1>
+          <p>跟进批次异常、登记复检，把未结事项交给下一班。</p>
+        </div>
+        <div class="actions">
+          <a id="export" class="btn" href="/handoff.csv" download
+            >导出交班清单</a
+          ><button class="primary" id="import">导入抽检</button>
+        </div>
+      </div>
+      <div id="flash" role="status" aria-live="polite"></div>
+      <section class="metrics" aria-label="当前产线统计">
+        <div>抽检记录<strong id="total">0</strong></div>
+        <div>待复检<strong id="pending">0</strong></div>
+        <div>复检未过<strong id="failed">0</strong></div>
+        <div>待确认结单<strong id="ready">0</strong></div>
+      </section>
+      <div class="layout">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>抽检台账</h2>
+            <select id="line" aria-label="产线">
+              <option value="">全部产线</option>
+            </select>
+          </div>
+          <div class="filters">
+            <select id="scope" aria-label="记录范围">
+              <option value="open">未结异常</option>
+              <option value="all">全部记录</option>
+              <option value="closed">已结单</option></select
+            ><input
+              id="search"
+              type="search"
+              aria-label="搜索批次或单号"
+              placeholder="搜索批次或单号"
+            />
+          </div>
+          <div id="records"></div>
+        </section>
+        <section class="panel detail">
+          <div class="panel-head"><h2>处置记录</h2></div>
+          <div id="detail"></div>
+        </section>
+      </div>
+    </main>
+    <dialog id="dialog">
+      <form method="dialog" class="panel-head">
+        <h2>导入抽检记录</h2>
+        <button aria-label="关闭" class="close">×</button>
+      </form>
+      <div class="dialog-body">
+        <p>选择 UTF-8 CSV 预览新增记录和异常数。同号同内容会自动跳过。</p>
+        <div class="actions">
+          <label class="btn file"
+            >选择 CSV<input
+              id="file"
+              type="file"
+              accept=".csv,text/csv" /></label
+          ><button id="sample">载入示例数据</button
+          ><a href="/sample.csv" download="shift.csv">下载模板</a>
+        </div>
+        <p id="preview" role="status">尚未选择数据</p>
+        <button class="primary" id="confirmImport" disabled>确认导入</button>
+      </div>
+    </dialog>
+  </body>
+</html>

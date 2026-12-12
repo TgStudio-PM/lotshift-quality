@@ -1,0 +1,172 @@
+"""Inspection records and exception handling for a single shift station."""
+import csv
+import io
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timezone
+
+FIELDS = ("record_id", "line", "lot", "shift", "inspector", "sampled", "defective", "defect", "inspected_on")
+STATES = ("待复检", "复检未过", "待确认", "已结单")
+
+
+class Conflict(ValueError):
+    pass
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def text(value, label, limit=180):
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
+        raise ValueError(f"{label}须填写 1 至 {limit} 个字符")
+    if any(ord(c) < 32 for c in value.strip()):
+        raise ValueError(f"{label}含控制字符")
+    return value.strip()
+
+
+def counts(sampled, defective):
+    values = []
+    for val in (sampled, defective):
+        raw = str(val).strip()
+        if not raw.isascii() or not raw.isdecimal() or len(raw) > 7:
+            raise ValueError("抽检数与不良数须为整数")
+        values.append(int(raw))
+    n, d = values
+    if not 1 <= n <= 1000000 or not 0 <= d <= n:
+        raise ValueError("抽检数须为 1 至 1000000，不良数须在 0 至抽检数之间")
+    return n, d
+
+
+def parse_csv(raw):
+    if not isinstance(raw, str):
+        raise ValueError("请选择 UTF-8 CSV")
+    reader = csv.DictReader(io.StringIO(raw.removeprefix("\ufeff"), newline=""), strict=True)
+    if len(reader.fieldnames or []) != len(FIELDS) or set(reader.fieldnames) != set(FIELDS):
+        raise ValueError("表头应包含 " + ", ".join(FIELDS))
+    rows = []
+    try:
+        for source in reader:
+            if len(rows) >= 10000:
+                raise ValueError("每次最多 10000 条")
+            if None in source or None in source.values():
+                raise ValueError("列数与表头不一致")
+            row = {f: text(source[f], f) for f in FIELDS[:5]}
+            try:
+                day = date.fromisoformat(source["inspected_on"])
+                if day.isoformat() != source["inspected_on"]:
+                    raise ValueError
+            except ValueError as e:
+                raise ValueError("检验日期须为 YYYY-MM-DD") from e
+            row["inspected_on"] = day.isoformat()
+            n, d = counts(source["sampled"], source["defective"])
+            description = source["defect"].strip()
+            row.update(sampled=n, defective=d, defect=text(description, "缺陷描述") if d or description else "")
+            rows.append((reader.line_num, row))
+    except (ValueError, csv.Error) as e:
+        raise ValueError(f"CSV 第 {reader.line_num} 行：{e}") from e
+    if not rows:
+        raise ValueError("文件中没有抽检记录")
+    return rows
+
+
+class Station:
+    def __init__(self, path):
+        self.path = path
+        with self.db() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS inspections (
+                    record_id TEXT PRIMARY KEY, line TEXT NOT NULL, lot TEXT NOT NULL,
+                    shift TEXT NOT NULL, inspector TEXT NOT NULL, sampled INTEGER NOT NULL,
+                    defective INTEGER NOT NULL, defect TEXT NOT NULL, inspected_on TEXT NOT NULL, received TEXT NOT NULL,
+                    state TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY, record_id TEXT NOT NULL REFERENCES inspections(record_id),
+                    created TEXT NOT NULL, kind TEXT NOT NULL, operator TEXT NOT NULL,
+                    note TEXT NOT NULL, sampled INTEGER, defective INTEGER);
+                CREATE INDEX IF NOT EXISTS events_by_inspection ON events(record_id,id);
+            """)
+
+    @contextmanager
+    def db(self):
+        with closing(sqlite3.connect(self.path, timeout=8)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            with db:
+                yield db
+
+    def ingest(self, raw, preview=False):
+        rows = parse_csv(raw)
+        new = duplicate = issues = 0
+        seen = {}
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for line_no, row in rows:
+                key = row["record_id"]
+                old = seen.get(key)
+                if old is None:
+                    old = db.execute("SELECT * FROM inspections WHERE record_id=?", (key,)).fetchone()
+                if old is not None:
+                    if any(old[f] != row[f] for f in FIELDS):
+                        raise Conflict(f"CSV 第 {line_no} 行：记录号 {key} 内容冲突，本批未写入")
+                    duplicate += 1
+                    continue
+                seen[key] = row
+                new += 1
+                issues += int(row["defective"] > 0)
+                if not preview:
+                    db.execute("INSERT INTO inspections VALUES (?,?,?,?,?,?,?,?,?,?,?,0)",
+                               (*[row[f] for f in FIELDS], now(), STATES[0] if row["defective"] else "抽检无异常"))
+        return dict(added=new, repeated=duplicate, issues=issues)
+
+    def records(self):
+        with self.db() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM inspections ORDER BY inspected_on DESC,rowid DESC")]
+
+    def history(self, key):
+        with self.db() as db:
+            if not db.execute("SELECT 1 FROM inspections WHERE record_id=?", (key,)).fetchone():
+                raise ValueError("记录不存在")
+            return [dict(e) for e in db.execute("SELECT * FROM events WHERE record_id=? ORDER BY id", (key,))]
+
+    def act(self, key, data):
+        operator = text(data.get("operator"), "经办人", 80)
+        note = text(data.get("note"), "处置说明", 500)
+        action = data.get("action")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM inspections WHERE record_id=?", (key,)).fetchone()
+            if not row or not row["defective"]:
+                raise ValueError("仅异常抽检记录可复检")
+            if row["revision"] != data.get("revision"):
+                raise Conflict("记录已被其他窗口修改，请刷新后核对")
+            if row["state"] == STATES[3]:
+                raise Conflict("该单已结单")
+            n = d = None
+            if action == "recheck":
+                n, d = counts(data.get("sampled"), data.get("defective"))
+                state = STATES[1] if d else STATES[2]
+            elif action == "close" and row["state"] == STATES[2]:
+                state = STATES[3]
+            else:
+                raise ValueError("取得零不良的复检记录后才能确认结单")
+            db.execute("INSERT INTO events(record_id,created,kind,operator,note,sampled,defective) VALUES(?,?,?,?,?,?,?)",
+                       (key, now(), action, operator, note, n, d))
+            db.execute("UPDATE inspections SET state=?,revision=revision+1 WHERE record_id=?", (state, key))
+        return state
+
+    def handoff(self, line=""):
+        buf = io.StringIO(newline="")
+        writer = csv.writer(buf)
+        writer.writerow(("产线","批次","记录号","检验日期","原班次","缺陷","原抽检数","原不良数","状态","最近经办人","最近说明","下一步"))
+        actions = {STATES[0]:"安排复检", STATES[1]:"处理缺陷后再复检", STATES[2]:"核对复检证据并确认"}
+        with self.db() as db:
+            rows = db.execute("""SELECT i.*,e.operator,e.note FROM inspections i
+                LEFT JOIN events e ON e.id=(SELECT MAX(id) FROM events WHERE record_id=i.record_id)
+                WHERE i.defective>0 AND i.state!=? AND (?='' OR i.line=?) ORDER BY i.line,i.lot,i.record_id""",
+                              (STATES[3],line,line))
+            for r in rows:
+                values = [r[k] for k in ("line","lot","record_id","inspected_on","shift","defect","sampled","defective","state","operator","note")]
+                values.append(actions[r["state"]])
+                writer.writerow(["'"+v if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@")) else v for v in values])
+        return "\ufeff"+buf.getvalue()

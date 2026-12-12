@@ -1,0 +1,109 @@
+"""Start a local quality station with Python's standard library."""
+import argparse
+import json
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from quality import Conflict, Station
+
+ROOT = Path(__file__).resolve().parent
+ASSETS = {"/favicon.svg": ("web/favicon.svg", "image/svg+xml"), "/": ("web/index.html", "text/html"), "/app.js": ("web/app.js", "text/javascript"),
+          "/style.css": ("web/style.css", "text/css"), "/sample.csv": ("examples/shift.csv", "text/csv")}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, status, content, kind, filename=None):
+        self.send_response(status)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.end_headers()
+        self.wfile.write(content)
+
+    def result(self, value, status=200):
+        self.send(status, json.dumps(value, ensure_ascii=False).encode(), "application/json")
+
+    def local(self):
+        port = self.server.server_port
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        host = self.headers.get("Host")
+        if host not in allowed or self.headers.get("Origin") not in (None, "http://" + host):
+            self.result({"error": "请使用启动窗口给出的本机地址"}, HTTPStatus.FORBIDDEN)
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.local():
+            return
+        url = urlsplit(self.path)
+        args = parse_qs(url.query)
+        station = self.server.station
+        if url.path in ASSETS:
+            file, kind = ASSETS[url.path]
+            self.send(200, (ROOT / file).read_bytes(), kind)
+        elif url.path == "/api/records":
+            self.result(station.records())
+        elif url.path == "/api/events":
+            try:
+                self.result(station.history(args.get("id", [""])[0]))
+            except ValueError as e:
+                self.result({"error": str(e)}, 404)
+        elif url.path == "/handoff.csv":
+            self.send(200, station.handoff(args.get("line", [""])[0]).encode(), "text/csv", "shift-handoff.csv")
+        else:
+            self.result({"error":"未找到资源"}, 404)
+
+    def do_POST(self):
+        if not self.local():
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.result({"error": "需要 JSON"}, 415)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 4_000_000:
+                raise ValueError("单次请求上限 4 MB")
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError("请求应为对象")
+            if self.path in ("/api/preview", "/api/import"):
+                self.result(self.server.station.ingest(data.get("csv"), self.path == "/api/preview"))
+            elif self.path == "/api/action":
+                self.result({"state": self.server.station.act(data.get("id"), data)})
+            else:
+                self.result({"error": "未找到操作"}, 404)
+        except Conflict as e:
+            self.result({"error":str(e)}, 409)
+        except (ValueError, TypeError) as e:
+            self.result({"error":str(e)}, 400)
+
+
+def serve(db_path, port):
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.station = Station(db_path)
+    return server
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="产线质检交班台")
+    parser.add_argument("--db", type=Path, default=Path.home()/".lotshift-quality"/"station.sqlite3")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    try:
+        server = serve(args.db, args.port)
+    except OSError as e:
+        parser.exit(1, f"启动失败：{e}。端口被占用时可添加 --port 0 自动选择。\n")
+    print(f"Lotshift | http://127.0.0.1:{server.server_port} | {args.db.resolve()}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

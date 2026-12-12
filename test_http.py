@@ -7,6 +7,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from app import serve
+from quality import Station
 
 
 class StationHTTPTest(unittest.TestCase):
@@ -88,3 +89,20 @@ class StationHTTPTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as missing:
             urlopen(self.url + "/inspection.html?id=missing")
         self.assertEqual(missing.exception.code, 404)
+
+    def test_downloaded_backup_opens_with_another_station(self):
+        header = "record_id,line,lot,shift,inspector,sampled,defective,defect,inspected_on"
+        self.post("/api/import", {"csv": header + "\nBKP,Other line,B-09,day,A,12,1,label,2026-12-12"})
+        self.post("/api/action", dict(id="BKP",revision=0,action="recheck",sampled=4,defective=0,operator="B",note="复查完成"))
+        with urlopen(self.url + "/station-backup.sqlite3") as response:
+            data = response.read()
+            self.assertEqual(response.headers.get_content_type(), "application/vnd.sqlite3")
+            self.assertRegex(response.headers["Content-Disposition"], r"lotshift-\d{8}T\d+Z\.sqlite3")
+            self.assertEqual(len(data), int(response.headers["Content-Length"]))
+        self.assertTrue(data.startswith(b"SQLite format 3\x00"))
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "接收工位.sqlite3"
+            file.write_bytes(data)
+            restored = Station(file)
+            self.assertIn("BKP", [row["record_id"] for row in restored.records()])
+            self.assertEqual(restored.history("BKP")[0]["note"], "复查完成")

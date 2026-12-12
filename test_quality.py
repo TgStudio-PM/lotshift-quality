@@ -1,10 +1,12 @@
 import csv
 import io
+import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
 
-from quality import CHINESE_HEADERS, Conflict, Station
+from quality import CHINESE_HEADERS, Conflict, Station, restore_backup
 
 HEADER = "record_id,line,lot,shift,inspector,sampled,defective,defect,inspected_on\n"
 A = "A,L1,LOT-3,早,安,20,2,偏位,2026-12-10\n"
@@ -129,3 +131,48 @@ class QualityTest(unittest.TestCase):
             with self.subTest(headers=bad), self.assertRaisesRegex(ValueError, "表头"):
                 self.db.ingest(",".join(bad) + "\n" + body)
         self.assertEqual(len(self.db.records()), 1)
+
+    def test_online_backup_recovers_committed_history_independently(self):
+        self.inspect()
+        self.act("recheck", 0, 8, 0)
+        snapshot = self.path.with_name("交班备份.sqlite3")
+        with self.db.db() as editor:
+            editor.execute("BEGIN IMMEDIATE")
+            editor.execute("UPDATE inspections SET inspector='未提交' WHERE record_id='A'")
+            self.db.backup_to(snapshot)
+            editor.rollback()
+        restored = Station(snapshot)
+        self.assertEqual(restored.records(), self.db.records())
+        self.assertEqual(restored.history("A"), self.db.history("A"))
+        self.assertNotEqual(restored.records()[0]["inspector"], "未提交")
+        restored.act("A", dict(revision=1, action="close", operator="接班人", note="签收备份版本"))
+        self.assertEqual(restored.records()[0]["state"], "已结单")
+        self.assertEqual(self.db.records()[0]["state"], "待确认")
+        with self.assertRaises(FileExistsError):
+            self.db.backup_to(snapshot)
+        self.assertEqual(Station(snapshot).records()[0]["state"], "已结单")
+
+    def test_restore_checks_source_format_and_wont_replace_existing_work(self):
+        self.inspect()
+        self.act("recheck",0,4,0)
+        archive = self.path.with_name("原始备份.sqlite3")
+        self.db.backup_to(archive)
+        original = archive.read_bytes()
+        destination = self.path.parent/"新工位 #1"/"工作副本.sqlite3"
+        restore_backup(archive, destination)
+        restored = Station(destination)
+        self.assertEqual(restored.history("A"), self.db.history("A"))
+        restored.act("A", dict(action="close",revision=1,operator="副本经办",note="核对"))
+        with self.assertRaises(FileExistsError):
+            restore_backup(archive, destination)
+        self.assertEqual(archive.read_bytes(), original)
+        self.assertEqual(Station(destination).records()[0]["state"], "已结单")
+        foreign = self.path.with_name("other.sqlite3")
+        with closing(sqlite3.connect(foreign)) as db:
+            db.execute("CREATE TABLE unrelated(name TEXT)")
+        unused = destination.with_name("unused.sqlite3")
+        with self.assertRaisesRegex(ValueError, "Lotshift"):
+            restore_backup(foreign, unused)
+        with self.assertRaises(FileNotFoundError):
+            restore_backup(unused, unused)
+        self.assertFalse(unused.exists())

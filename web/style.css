@@ -356,3 +356,10 @@ dialog::backdrop {
     padding: 13px 15px;
   }
 }
+
+.backup {
+  margin: 1.25rem 0;
+}
+.backup summary {
+  cursor: pointer;
+}

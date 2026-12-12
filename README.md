@@ -4,6 +4,10 @@
 
 Lotshift 在一台工位电脑上完成这个过程。质量员导入抽检 CSV，班组逐笔登记复检，交班负责人按产线导出未结事项。记录持久化到本地 SQLite。经办人是手工登记的姓名；实际批次放行由现场质量制度决定。
 
+![INS-107 的复检历史：第一次 10 件中有 1 件不良，第二次 8 件零不良，等待确认结单](docs/shift-handoff.png)
+
+[下载这次交班的示例复验包](https://github.com/TgStudio-PM/lotshift-quality/releases/download/v0.4.0/Lotshift-Handoff-Example.zip)，解压后打开 `report.html`。在第 16 步能看到第一次交班 CSV 的摘要，第 23、24 步核对下一份 CSV 的件数与不良数。包内使用虚构批次数据，可以直接离线查看。
+
 ## 运行
 
 在安装了 Python 3.10 或更高版本的 Windows 工位，下载[工位运行包](https://github.com/TgStudio-PM/lotshift-quality/releases/latest/download/Lotshift-Quality-Station.zip)，完整解压后双击 `Start-Lotshift.cmd`，会自动选择可用端口并打开浏览器。保留启动窗口，工作结束后按 Ctrl+C 停机。

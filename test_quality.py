@@ -77,6 +77,28 @@ class QualityTest(unittest.TestCase):
             self.db.act("B",dict(operator="安",note="复核",action="recheck",revision=0,sampled=6,defective=0))
         self.assertEqual(len(self.db.history("A")),1)
 
+    def test_signoff_cannot_discard_new_measurements(self):
+        self.inspect()
+        self.act("recheck", 0, 10, 0)
+        for n, d in [(10, 1), (20, 0)]:
+            with self.subTest(n=n, d=d), self.assertRaisesRegex(ValueError, "请先登记复检"):
+                self.act("close", 1, n, d)
+        self.assertEqual(len(self.db.history("A")), 1)
+        self.assertEqual(self.db.records()[0]["state"], "待确认")
+        self.assertEqual(self.act("recheck", 1, 10, 1), "复检未过")
+
+    def test_export_identifies_first_and_latest_recheck(self):
+        self.inspect(A+A.replace("A,L1","C,L1"))
+        self.act("recheck", 0, 8, 2)
+        self.act("recheck", 1, 12, 0)
+        rows = list(csv.DictReader(io.StringIO(self.db.handoff("L1").lstrip("\ufeff"))))
+        self.assertEqual([r["记录号"] for r in rows], ["A","C"])
+        checked, pending = rows
+        self.assertEqual(checked["首检人"], "安")
+        self.assertEqual(checked["最近复检时间（UTC）"], self.db.history("A")[-1]["created"])
+        self.assertEqual((checked["最近复检件数"], checked["最近复检不良数"]), ("12","0"))
+        self.assertEqual((pending["最近复检件数"], pending["最近复检不良数"]), ("",""))
+
     def test_handoff_scope_and_closure(self):
         self.inspect(A+B+A.replace("A,L1","C,L2"))
         self.act("recheck",0)

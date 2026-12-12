@@ -41,6 +41,31 @@ async function verify() {
     const rows = await (await page.request.get(url+'/api/records')).json();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].line, '包装线');
+    const detail = page.locator('#detail');
+    async function fillRecheck(sampled, defective) {
+      await detail.getByLabel('经办人').fill('Lin');
+      await detail.getByLabel('处置说明').fill('Line B verification');
+      await detail.getByLabel('复检件数').fill(sampled);
+      await detail.getByLabel('复检不良数').fill(defective);
+    }
+    await fillRecheck('10', '0');
+    await detail.getByRole('button', {name: '登记复检'}).click();
+    await detail.getByRole('button', {name: '确认结单'}).waitFor();
+    await fillRecheck('6', '1');
+    await detail.getByRole('button', {name: '确认结单'}).click();
+    await page.locator('#flash').getByText(/请先登记复检/).waitFor();
+    const history = async () => (await page.request.get(url + '/api/events?id=QC-1')).json();
+    assert.deepEqual((await history()).map(e => [e.kind, e.sampled, e.defective]), [['recheck', 10, 0]]);
+    assert.equal(await detail.getByLabel('复检不良数').inputValue(), '1');
+    await detail.getByRole('button', {name: '登记复检'}).click();
+    await detail.locator('.badge').filter({hasText: '复检未过'}).waitFor();
+    assert.deepEqual((await history()).map(e => [e.kind, e.sampled, e.defective]),
+      [['recheck', 10, 0], ['recheck', 6, 1]]);
+    const exportText = await (await page.request.get(url + '/handoff.csv')).text();
+    const [columns, record] = exportText.trim().split(/\r?\n/).map(line => line.split(','));
+    assert.equal(record[columns.indexOf('首检人')], 'Li');
+    assert.equal(record[columns.indexOf('最近复检件数')], '6');
+    assert.equal(record[columns.indexOf('最近复检不良数')], '1');
     await page.getByRole('button', {name:'导入抽检',exact:true}).click();
     await page.locator('#file').setInputFiles({name:'utf8.csv',mimeType:'text/csv',
       buffer:Buffer.from('\uFEFF'+prefix+'包装线,B-1,A,Li,10,1,label,2026-12-10\n')});

@@ -71,6 +71,51 @@ async function verify() {
       buffer:Buffer.from('\uFEFF'+prefix+'包装线,B-1,A,Li,10,1,label,2026-12-10\n')});
     await page.getByText('新增 0 条 · 异常 0 条 · 已有 1 条').waitFor();
     assert.ok(await page.locator('#confirmImport').isDisabled());
+    await page.getByRole('button', {name: '关闭'}).click();
+    await fillRecheck('12', '2');
+    await page.getByLabel('搜索批次或单号').fill('no-such-lot');
+    await detail.getByText(/选择一条抽检记录/).waitFor();
+    await page.getByLabel('搜索批次或单号').fill('QC-1');
+    await detail.getByLabel('处置说明').waitFor();
+    assert.equal(await detail.getByLabel('复检件数').inputValue(), '12');
+    const revision = (await (await page.request.get(url + '/api/records')).json())[0].revision;
+    const changed = await page.request.post(url + '/api/action', {data: {
+      id: 'QC-1', revision, action: 'recheck', operator: 'Other shift', sampled: 8, defective: 0, note: 'Second shift sample',
+    }});
+    assert.ok(changed.ok());
+    await page.getByRole('button', {name: '刷新记录'}).click();
+    await detail.getByText(/Second shift sample/).waitFor();
+    assert.ok(await detail.getByRole('button', {name: '登记复检'}).isDisabled());
+    assert.equal(await detail.getByLabel('复检不良数').inputValue(), '2');
+    await detail.getByRole('button', {name: '已核对最新记录，继续编辑'}).click();
+    await detail.getByRole('button', {name: '登记复检'}).click();
+    await detail.locator('.badge').filter({hasText: '复检未过'}).waitFor();
+    assert.equal(await detail.getByLabel('处置说明').inputValue(), '');
+    assert.deepEqual((await history()).slice(-2).map(e => [e.operator, e.sampled, e.defective]),
+      [['Other shift', 8, 0], ['Lin', 12, 2]]);
+    await fillRecheck('5', '0');
+    const sample = await (await page.request.get(url + '/sample.csv')).text();
+    assert.ok((await page.request.post(url + '/api/import', {data: {csv: sample}})).ok());
+    await page.getByRole('button', {name: '刷新记录'}).click();
+    await page.getByLabel('搜索批次或单号').fill('INS-107');
+    await detail.getByRole('heading', {name: 'AL-2607'}).waitFor();
+    assert.equal(await detail.getByLabel('处置说明').inputValue(), '');
+    await page.getByLabel('搜索批次或单号').fill('QC-1');
+    await detail.getByRole('heading', {name: 'B-1'}).waitFor();
+    assert.equal(await detail.getByLabel('复检件数').inputValue(), '5');
+    const latest = (await (await page.request.get(url + '/api/records')).json()).find(r => r.record_id === 'QC-1');
+    const decision = {id: 'QC-1', revision: latest.revision, action: 'recheck',
+      operator: 'Other shift', sampled: 7, defective: 0, note: 'Accept sample'};
+    assert.ok((await page.request.post(url + '/api/action', {data: decision})).ok());
+    assert.ok((await page.request.post(url + '/api/action', {data: {...decision, revision: latest.revision + 1,
+      sampled: '', defective: '', action: 'close', note: 'Closed by other shift'}})).ok());
+    await page.getByLabel('记录范围').selectOption('all');
+    await page.getByRole('button', {name: '刷新记录'}).click();
+    await detail.getByText(/该记录已结单。下方内容/).waitFor();
+    assert.equal(await detail.getByLabel('复检件数').inputValue(), '5');
+    assert.ok(!(await detail.getByLabel('复检件数').isEditable()));
+    await detail.getByRole('button', {name: '清除此条草稿'}).click();
+    assert.equal(await detail.locator('form').count(), 0);
     console.log('CSV rejected on encoding mismatch, imported as GB18030 and deduplicated on UTF-8 reimport.');
   } finally {
     lines.close();

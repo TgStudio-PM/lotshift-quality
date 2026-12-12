@@ -6,6 +6,9 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 
 FIELDS = ("record_id", "line", "lot", "shift", "inspector", "sampled", "defective", "defect", "inspected_on")
+CHINESE_HEADERS = dict(zip(
+    ("首检记录号", "产线", "批次", "班次", "首检人", "抽检件数", "不良件数", "缺陷说明", "检验日期"), FIELDS
+))
 STATES = ("待复检", "复检未过", "待确认", "已结单")
 
 
@@ -46,8 +49,12 @@ def parse_csv(raw):
         headers = reader.fieldnames or []
     except csv.Error as e:
         raise ValueError("CSV 表头无法解析，请检查引号是否成对、表头字段是否过长") from e
-    if len(headers) != len(FIELDS) or set(headers) != set(FIELDS):
-        raise ValueError("表头应包含 " + ", ".join(FIELDS))
+    canonical = [CHINESE_HEADERS.get(name.strip(), name.strip()) for name in headers]
+    if len(canonical) != len(set(canonical)):
+        raise ValueError("表头有重复列，同一字段的中英文列名只能保留一个")
+    if len(canonical) != len(FIELDS) or set(canonical) != set(FIELDS):
+        raise ValueError("表头应包含 " + "、".join(CHINESE_HEADERS) + "（也可使用对应的英文列名）")
+    reader.fieldnames = canonical
     rows = []
     try:
         for source in reader:

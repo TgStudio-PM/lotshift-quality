@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from inspection_report import inspection_report
-from quality import Conflict, Station, now
+from quality import CHINESE_HEADERS, Conflict, Station, now
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"/favicon.svg": ("web/favicon.svg", "image/svg+xml"), "/": ("web/index.html", "text/html"), "/app.js": ("web/app.js", "text/javascript"),
@@ -68,6 +68,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = inspection_report(record, events, now()).encode()
             self.send(200, body, "text/html", "inspection-record.html", f"批次处置单-{record['record_id']}.html")
+        elif url.path == "/template.csv":
+            template = ("\ufeff" + ",".join(CHINESE_HEADERS) + "\r\n").encode()
+            self.send(200, template, "text/csv", "inspection-template.csv", "抽检空白模板.csv")
         elif url.path == "/handoff.csv":
             self.send(200, station.handoff(args.get("line", [""])[0]).encode(), "text/csv", "shift-handoff.csv")
         else:

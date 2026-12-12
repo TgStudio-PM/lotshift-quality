@@ -151,6 +151,16 @@ class Station:
                 n, d = counts(data.get("sampled"), data.get("defective"))
                 state = STATES[1] if d else STATES[2]
             elif action == "close" and row["state"] == STATES[2]:
+                # Older clients may echo the last recorded counts when signing off.
+                # A new measurement must be written as its own recheck event.
+                if any(data.get(field) not in (None, "") for field in ("sampled", "defective")):
+                    submitted = counts(data.get("sampled"), data.get("defective"))
+                    latest = db.execute(
+                        "SELECT sampled, defective FROM events WHERE record_id=? AND kind='recheck' ORDER BY id DESC LIMIT 1",
+                        (key,),
+                    ).fetchone()
+                    if latest is None or submitted != tuple(latest):
+                        raise ValueError("本次复检数量与已登记记录不同，请先登记复检")
                 state = STATES[3]
             else:
                 raise ValueError("取得零不良的复检记录后才能确认结单")
@@ -162,15 +172,18 @@ class Station:
     def handoff(self, line=""):
         buf = io.StringIO(newline="")
         writer = csv.writer(buf)
-        writer.writerow(("产线","批次","记录号","检验日期","原班次","缺陷","原抽检数","原不良数","状态","最近经办人","最近说明","下一步"))
+        writer.writerow(("产线","批次","记录号","检验日期","原班次","缺陷","原抽检数","原不良数","状态","最近经办人","最近说明","下一步",
+                         "首检人","最近复检时间（UTC）","最近复检件数","最近复检不良数"))
         actions = {STATES[0]:"安排复检", STATES[1]:"处理缺陷后再复检", STATES[2]:"核对复检证据并确认"}
         with self.db() as db:
-            rows = db.execute("""SELECT i.*,e.operator,e.note FROM inspections i
+            rows = db.execute("""SELECT i.*,e.operator,e.note,e.created AS rechecked_at,
+                                        e.sampled AS rechecked_samples,e.defective AS rechecked_defects FROM inspections i
                 LEFT JOIN events e ON e.id=(SELECT MAX(id) FROM events WHERE record_id=i.record_id)
                 WHERE i.defective>0 AND i.state!=? AND (?='' OR i.line=?) ORDER BY i.line,i.lot,i.record_id""",
                               (STATES[3],line,line))
             for r in rows:
                 values = [r[k] for k in ("line","lot","record_id","inspected_on","shift","defect","sampled","defective","state","operator","note")]
                 values.append(actions[r["state"]])
+                values.extend(r[k] for k in ("inspector","rechecked_at","rechecked_samples","rechecked_defects"))
                 writer.writerow(["'"+v if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@")) else v for v in values])
         return "\ufeff"+buf.getvalue()

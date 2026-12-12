@@ -190,6 +190,10 @@ async function draw() {
     e.preventDefault();
     const action = e.submitter?.value || "recheck";
     const data = Object.fromEntries(new FormData(form));
+    if (action === "close" && (data.sampled || data.defective)) {
+      notice("已填写新的复检数量。请先登记复检，再核对最新记录并确认结单。");
+      return;
+    }
     if (action === "recheck" && (!data.sampled || !data.defective)) {
       notice("请填写复检件数和不良数");
       return;

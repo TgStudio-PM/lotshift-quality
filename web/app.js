@@ -14,6 +14,7 @@ const badge = (state) =>
   '">' +
   escapeText(state) +
   "</span>";
+const drafts = new Map();
 const open = (row) => row.defective > 0 && row.state !== "已结单";
 let rows = [],
   selected = "",
@@ -177,7 +178,8 @@ async function draw() {
       ? '<ol class="history">' + history + "</ol>"
       : '<p class="small">暂无后续处置。</p>') +
     "</div>";
-  if (!open(r)) return;
+  const draft = drafts.get(r.record_id);
+  if (!open(r) && !draft) return;
   const form = document.createElement("form");
   form.className = "action-form";
   form.innerHTML =
@@ -186,8 +188,50 @@ async function draw() {
       ? '<button name="op" value="close">确认结单</button>'
       : "") +
     "</div>";
+  const actions = form.querySelector(".actions");
+  const inputs = [...form.querySelectorAll("input,textarea")];
+  let needsReview = Boolean(draft && draft.revision !== r.revision);
+  if (draft) {
+    for (const field of inputs) field.value = draft.values[field.name];
+  }
+  const saveDraft = () => {
+    const values = Object.fromEntries(new FormData(form));
+    if (Object.values(values).some(Boolean)) {
+      drafts.set(r.record_id, { revision: needsReview ? draft.revision : r.revision, values });
+    } else {
+      drafts.delete(r.record_id);
+    }
+  };
+  form.oninput = saveDraft;
+  if (needsReview || !open(r)) {
+    const warning = document.createElement("p");
+    warning.setAttribute("role", "status");
+    const review = document.createElement("button");
+    review.type = "button";
+    if (open(r)) {
+      warning.textContent = "其他窗口已更新这条记录。下方保留了此前填写的内容，请先核对上方的最新处置历史。";
+      for (const button of actions.querySelectorAll("button")) button.disabled = true;
+      review.textContent = "已核对最新记录，继续编辑";
+      review.onclick = () => {
+        needsReview = false;
+        saveDraft();
+        for (const button of actions.querySelectorAll("button")) button.disabled = false;
+        warning.remove();
+        review.remove();
+      };
+    } else {
+      warning.textContent = "该记录已结单。下方内容是此窗口未提交的草稿，可复制留存。";
+      for (const field of inputs) field.readOnly = true;
+      actions.replaceChildren();
+      review.textContent = "清除此条草稿";
+      review.onclick = () => { drafts.delete(r.record_id); form.remove(); };
+    }
+    form.prepend(warning, review);
+  }
   form.onsubmit = async (e) => {
     e.preventDefault();
+    if (needsReview || !open(r)) return;
+    const submittedDraft = drafts.get(r.record_id);
     const action = e.submitter?.value || "recheck";
     const data = Object.fromEntries(new FormData(form));
     if (action === "close" && (data.sampled || data.defective)) {
@@ -206,6 +250,7 @@ async function draw() {
         revision: r.revision,
         action,
       });
+      if (drafts.get(r.record_id) === submittedDraft) drafts.delete(r.record_id);
       notice(r.record_id + " 已更新为" + result.state);
       await refresh();
     } catch (err) {

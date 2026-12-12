@@ -42,7 +42,11 @@ def parse_csv(raw):
     if not isinstance(raw, str):
         raise ValueError("请选择 UTF-8 CSV")
     reader = csv.DictReader(io.StringIO(raw.removeprefix("\ufeff"), newline=""), strict=True)
-    if len(reader.fieldnames or []) != len(FIELDS) or set(reader.fieldnames) != set(FIELDS):
+    try:
+        headers = reader.fieldnames or []
+    except csv.Error as e:
+        raise ValueError("CSV 表头无法解析，请检查引号是否成对、表头字段是否过长") from e
+    if len(headers) != len(FIELDS) or set(headers) != set(FIELDS):
         raise ValueError("表头应包含 " + ", ".join(FIELDS))
     rows = []
     try:

@@ -52,3 +52,15 @@ class StationHTTPTest(unittest.TestCase):
             self.post("/api/import", {"csv": "unrelated"})
         self.assertEqual(failure.exception.code, 400)
         self.assertIn("表头", json.load(failure.exception)["error"])
+
+    def test_broken_header_on_preview_and_import(self):
+        records = self.url + "/api/records"
+        with urlopen(records) as response:
+            before = json.load(response)
+        for route in ("/api/preview", "/api/import"):
+            with self.subTest(route=route), self.assertRaises(HTTPError) as failure:
+                self.post(route, {"csv": '"record_id,line\nA,L1'})
+            self.assertEqual(failure.exception.code, 400)
+            self.assertIn("引号", json.load(failure.exception)["error"])
+        with urlopen(records) as response:
+            self.assertEqual(json.load(response), before)

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from quality import Conflict, Station
+from quality import CHINESE_HEADERS, Conflict, Station
 
 HEADER = "record_id,line,lot,shift,inspector,sampled,defective,defect,inspected_on\n"
 A = "A,L1,LOT-3,早,安,20,2,偏位,2026-12-10\n"
@@ -117,3 +117,15 @@ class QualityTest(unittest.TestCase):
         for raw in [HEADER.replace("inspector","lot")+A, HEADER, HEADER+A.rstrip()+",extra\n"]:
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 self.db.ingest(raw)
+
+    def test_translated_reordered_headers_deduplicate_original_row(self):
+        names = list(CHINESE_HEADERS)
+        row = A.strip().split(",")
+        headers = [*reversed(names[:-1]), "inspected_on"]
+        body = ",".join([*reversed(row[:-1]), row[-1]])
+        self.assertEqual(self.db.ingest(",".join(headers) + "\n" + body)["added"], 1)
+        self.assertEqual(self.db.ingest(HEADER + A)["repeated"], 1)
+        for bad in [names + ["line"], [*names[:-1], "line"], [*names[:-1], "未知日期"]]:
+            with self.subTest(headers=bad), self.assertRaisesRegex(ValueError, "表头"):
+                self.db.ingest(",".join(bad) + "\n" + body)
+        self.assertEqual(len(self.db.records()), 1)

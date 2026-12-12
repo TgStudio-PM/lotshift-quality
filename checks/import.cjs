@@ -27,6 +27,14 @@ async function verify() {
     const page = await browser.newPage();
     await page.goto(url);
     await page.getByRole('button', {name: '导入抽检', exact: true}).click();
+    const templateReady = page.waitForEvent('download');
+    await page.getByRole('link', {name: '下载中文空白模板'}).click();
+    const template = await templateReady;
+    const templateBytes = await require('node:fs/promises').readFile(await template.path());
+    assert.ok(templateBytes.subarray(0,3).equals(Buffer.from([0xef, 0xbb, 0xbf])));
+    const chineseHeader = templateBytes.toString('utf8');
+    assert.equal(chineseHeader.trim().split(/\r?\n/).length, 1);
+    assert.match(chineseHeader, /首检记录号,产线,批次/);
     const prefix = 'record_id,line,lot,shift,inspector,sampled,defective,defect,inspected_on\nQC-1,';
     // GBK bytes for 包装线. The rest of the fixture uses ASCII shared by both encodings.
     const bytes = Buffer.concat([Buffer.from(prefix), Buffer.from('b0fcd7b0cfdf', 'hex'),
@@ -69,7 +77,7 @@ async function verify() {
     assert.equal(record[columns.indexOf('最近复检不良数')], '1');
     await page.getByRole('button', {name:'导入抽检',exact:true}).click();
     await page.locator('#file').setInputFiles({name:'utf8.csv',mimeType:'text/csv',
-      buffer:Buffer.from('\uFEFF'+prefix+'包装线,B-1,A,Li,10,1,label,2026-12-10\n')});
+      buffer:Buffer.from(chineseHeader+'QC-1,包装线,B-1,A,Li,10,1,label,2026-12-10\n')});
     await page.getByText('新增 0 条 · 异常 0 条 · 已有 1 条').waitFor();
     assert.ok(await page.locator('#confirmImport').isDisabled());
     await page.getByRole('button', {name: '关闭'}).click();

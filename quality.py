@@ -127,11 +127,18 @@ class Station:
         with self.db() as db:
             return [dict(row) for row in db.execute("SELECT * FROM inspections ORDER BY inspected_on DESC,rowid DESC")]
 
-    def history(self, key):
+    def inspection(self, key):
         with self.db() as db:
-            if not db.execute("SELECT 1 FROM inspections WHERE record_id=?", (key,)).fetchone():
+            # Read the state and its evidence from the same SQLite snapshot.
+            db.execute("BEGIN")
+            row = db.execute("SELECT * FROM inspections WHERE record_id=?", (key,)).fetchone()
+            if row is None:
                 raise ValueError("记录不存在")
-            return [dict(e) for e in db.execute("SELECT * FROM events WHERE record_id=? ORDER BY id", (key,))]
+            events = db.execute("SELECT * FROM events WHERE record_id=? ORDER BY id", (key,))
+            return dict(row), [dict(event) for event in events]
+
+    def history(self, key):
+        return self.inspection(key)[1]
 
     def act(self, key, data):
         operator = text(data.get("operator"), "经办人", 80)

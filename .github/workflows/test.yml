@@ -11,3 +11,9 @@ jobs:
         with:
           python-version: '3.10'
       - run: python -m unittest -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix checks --ignore-scripts
+      - run: node checks/node_modules/playwright-core/cli.js install --with-deps chromium
+      - run: npm test --prefix checks

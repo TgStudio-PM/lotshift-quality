@@ -292,6 +292,19 @@ dialog::backdrop {
   position: relative;
   overflow: hidden;
 }
+.encoding {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+#excerpt {
+  padding: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  background: #f3f5f1;
+}
 .file input {
   position: absolute;
   inset: 0;

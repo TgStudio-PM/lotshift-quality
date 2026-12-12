@@ -1,6 +1,8 @@
 """Start a local quality station with Python's standard library."""
 import argparse
 import json
+import webbrowser
+from threading import Thread
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -91,16 +93,29 @@ def serve(db_path, port):
     return server
 
 
+def open_station(url):
+    try:
+        if webbrowser.open(url):
+            return
+    except (OSError, webbrowser.Error):
+        pass
+    print(f"请在本机浏览器打开 {url}", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="产线质检交班台")
     parser.add_argument("--db", type=Path, default=Path.home()/".lotshift-quality"/"station.sqlite3")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--open", action="store_true", help="启动后打开本机浏览器")
     args = parser.parse_args()
     try:
         server = serve(args.db, args.port)
     except OSError as e:
         parser.exit(1, f"启动失败：{e}。端口被占用时可添加 --port 0 自动选择。\n")
-    print(f"Lotshift | http://127.0.0.1:{server.server_port} | {args.db.resolve()}", flush=True)
+    url = f"http://127.0.0.1:{server.server_port}"
+    print(f"Lotshift | {url} | {args.db.resolve()}", flush=True)
+    if args.open:
+        Thread(target=open_station, args=(url,), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

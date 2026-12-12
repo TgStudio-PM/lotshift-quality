@@ -178,6 +178,11 @@ async function draw() {
       ? '<ol class="history">' + history + "</ol>"
       : '<p class="small">暂无后续处置。</p>') +
     "</div>";
+  const report = document.createElement("a");
+  report.className = "btn";
+  report.href = "/inspection.html?id=" + encodeURIComponent(r.record_id);
+  report.textContent = "导出批次处置单";
+  $("detail").firstElementChild.append(report);
   const draft = drafts.get(r.record_id);
   if (!open(r) && !draft) return;
   const form = document.createElement("form");

@@ -64,3 +64,27 @@ class StationHTTPTest(unittest.TestCase):
             self.assertIn("引号", json.load(failure.exception)["error"])
         with urlopen(records) as response:
             self.assertEqual(json.load(response), before)
+
+
+    def test_disposition_record_is_scoped_and_preserves_text(self):
+        key = "REPORT-A"
+        header = "record_id,line,lot,shift,inspector,sampled,defective,defect,inspected_on"
+        self.post("/api/import", {"csv": header + "\nREPORT-A,Line-A,Lot-ABC,night,Lin,9,2,A < B & C,2026-12-12"})
+        with urlopen(self.url + "/inspection.html?id=" + key) as response:
+            self.assertEqual(response.headers.get_content_type(), "text/html")
+            self.assertIn("attachment", response.headers["Content-Disposition"])
+            self.assertIn(key, response.headers["Content-Disposition"])
+            saved = response.read().decode()
+        self.assertIn("A &lt; B &amp; C", saved)
+        self.assertIn("尚无复检或结单记录", saved)
+        change = dict(id=key, revision=0, action="recheck", sampled=8, defective=0,
+                      note="尺寸 < 2 & 已核对", operator="Next shift")
+        self.post("/api/action", change)
+        with urlopen(self.url + "/inspection.html?id=" + key) as response:
+            current = response.read().decode()
+        self.assertIn("尺寸 &lt; 2 &amp; 已核对", current)
+        self.assertIn("<td>8</td><td>0</td>", current)
+        self.assertNotIn("Next shift", saved)
+        with self.assertRaises(HTTPError) as missing:
+            urlopen(self.url + "/inspection.html?id=missing")
+        self.assertEqual(missing.exception.code, 404)

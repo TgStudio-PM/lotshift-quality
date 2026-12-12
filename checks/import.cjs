@@ -4,6 +4,7 @@ const { spawn } = require('node:child_process');
 const { mkdtemp, rm } = require('node:fs/promises');
 const { once } = require('node:events');
 const os = require('node:os');
+const { pathToFileURL } = require('node:url');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { chromium } = require('playwright-core');
@@ -116,6 +117,26 @@ async function verify() {
     assert.ok(!(await detail.getByLabel('复检件数').isEditable()));
     await detail.getByRole('button', {name: '清除此条草稿'}).click();
     assert.equal(await detail.locator('form').count(), 0);
+    const download = page.waitForEvent('download');
+    await detail.getByRole('link', {name: '导出批次处置单'}).click();
+    const receipt = await download;
+    assert.match(receipt.suggestedFilename(), /QC-1.*html$/);
+    const saved = path.join(dir, '批次处置单.html');
+    await receipt.saveAs(saved);
+    const reader = await browser.newContext({offline: true, viewport: {width: 390, height: 844}});
+    const document = await reader.newPage();
+    await document.goto(pathToFileURL(saved).href);
+    await document.getByRole('heading', {name: '批次处置单'}).waitFor();
+    assert.deepEqual(await document.locator('tbody tr').evaluateAll(rows =>
+      rows.map(row => [...row.cells].slice(1, 5).map(cell => cell.textContent))), [
+      ['登记复检', 'Lin', '10', '0'], ['登记复检', 'Lin', '6', '1'],
+      ['登记复检', 'Other shift', '8', '0'], ['登记复检', 'Lin', '12', '2'],
+      ['登记复检', 'Other shift', '7', '0'], ['确认结单', 'Other shift', '—', '—'],
+    ]);
+    assert.ok(!(await document.locator('body').innerText()).includes('AL-2607'));
+    await document.emulateMedia({media: 'print'});
+    assert.ok(await document.getByRole('heading', {name: '处置历史'}).isVisible());
+    await reader.close();
     console.log('CSV rejected on encoding mismatch, imported as GB18030 and deduplicated on UTF-8 reimport.');
   } finally {
     lines.close();

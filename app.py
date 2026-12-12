@@ -6,9 +6,10 @@ from threading import Thread
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
-from quality import Conflict, Station
+from inspection_report import inspection_report
+from quality import Conflict, Station, now
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"/favicon.svg": ("web/favicon.svg", "image/svg+xml"), "/": ("web/index.html", "text/html"), "/app.js": ("web/app.js", "text/javascript"),
@@ -16,7 +17,7 @@ ASSETS = {"/favicon.svg": ("web/favicon.svg", "image/svg+xml"), "/": ("web/index
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send(self, status, content, kind, filename=None):
+    def send(self, status, content, kind, filename=None, display_name=None):
         self.send_response(status)
         self.send_header("Content-Type", kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
@@ -24,7 +25,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         if filename:
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            disposition = f'attachment; filename="{filename}"'
+            if display_name:
+                disposition += "; filename*=UTF-8''" + quote(display_name, safe="")
+            self.send_header("Content-Disposition", disposition)
         self.end_headers()
         self.wfile.write(content)
 
@@ -56,6 +60,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.result(station.history(args.get("id", [""])[0]))
             except ValueError as e:
                 self.result({"error": str(e)}, 404)
+        elif url.path == "/inspection.html":
+            try:
+                record, events = station.inspection(args.get("id", [""])[0])
+            except ValueError as e:
+                self.result({"error": str(e)}, 404)
+                return
+            body = inspection_report(record, events, now()).encode()
+            self.send(200, body, "text/html", "inspection-record.html", f"批次处置单-{record['record_id']}.html")
         elif url.path == "/handoff.csv":
             self.send(200, station.handoff(args.get("line", [""])[0]).encode(), "text/csv", "shift-handoff.csv")
         else:

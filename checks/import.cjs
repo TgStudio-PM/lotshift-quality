@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { mkdtemp, rm } = require('node:fs/promises');
+const { mkdtemp, rm, readFile } = require('node:fs/promises');
 const { once } = require('node:events');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
@@ -30,7 +30,7 @@ async function verify() {
     const templateReady = page.waitForEvent('download');
     await page.getByRole('link', {name: '下载中文空白模板'}).click();
     const template = await templateReady;
-    const templateBytes = await require('node:fs/promises').readFile(await template.path());
+    const templateBytes = await readFile(await template.path());
     assert.ok(templateBytes.subarray(0,3).equals(Buffer.from([0xef, 0xbb, 0xbf])));
     const chineseHeader = templateBytes.toString('utf8');
     assert.equal(chineseHeader.trim().split(/\r?\n/).length, 1);
@@ -145,6 +145,47 @@ async function verify() {
     await document.emulateMedia({media: 'print'});
     assert.ok(await document.getByRole('heading', {name: '处置历史'}).isVisible());
     await reader.close();
+    await page.getByText('工位备份', {exact: true}).click();
+    const snapshotReady = page.waitForEvent('download');
+    await page.getByRole('link', {name:'下载整台工位备份'}).click();
+    const snapshot = await snapshotReady;
+    const backup = path.join(dir, '换机前备份.sqlite3');
+    await snapshot.saveAs(backup);
+    const savedBytes = await readFile(backup);
+    const workFile = path.join(dir, '接收站.sqlite3');
+    const receiver = spawn('python', ['-u', 'app.py', '--restore-from', backup, '--db', workFile, '--port', '0'], {
+      cwd: path.resolve(__dirname, '..'), windowsHide: true, stdio: ['ignore','pipe','inherit'],
+      env: {...process.env, PYTHONIOENCODING: 'utf-8'},
+    });
+    const closed = once(receiver, 'exit');
+    const output = createInterface({input: receiver.stdout});
+    try {
+      let address;
+      for await (const line of output) {
+        const match = line.match(/http:\/\/127\.0\.0\.1:\d+/);
+        if (match) { address = match[0]; break; }
+      }
+      assert.ok(address, '恢复命令应启动新工位');
+      const copied = await browser.newPage();
+      await copied.goto(address);
+      await copied.getByLabel('记录范围').selectOption('closed');
+      await copied.locator('#detail .badge').filter({hasText:'已结单'}).waitFor();
+      assert.equal(await copied.locator('.history li').count(), 6);
+      const records = async endpoint => (await copied.request.get(endpoint + '/api/records')).json();
+      assert.deepEqual(await records(address), await records(url));
+      const change = await copied.request.post(address + '/api/action',{data:{
+        id:'INS-107', revision:0, action:'recheck', operator:'Receiver', sampled:10, defective:0, note:'接收工位复检',
+      }});
+      assert.ok(change.ok());
+      assert.equal((await records(address)).find(r => r.record_id === 'INS-107').state, '待确认');
+      assert.equal((await records(url)).find(r => r.record_id === 'INS-107').state, '待复检');
+      assert.ok(savedBytes.equals(await readFile(backup)));
+      await copied.close();
+    } finally {
+      output.close();
+      receiver.kill();
+      await closed;
+    }
     console.log('CSV rejected on encoding mismatch, imported as GB18030 and deduplicated on UTF-8 reimport.');
   } finally {
     lines.close();

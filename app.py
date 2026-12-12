@@ -1,7 +1,11 @@
 """Start a local quality station with Python's standard library."""
 import argparse
 import json
+import shutil
+import sqlite3
+import tempfile
 import webbrowser
+from datetime import datetime, timezone
 from threading import Thread
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,7 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from inspection_report import inspection_report
-from quality import CHINESE_HEADERS, Conflict, Station, now
+from quality import CHINESE_HEADERS, Conflict, Station, now, restore_backup
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"/favicon.svg": ("web/favicon.svg", "image/svg+xml"), "/": ("web/index.html", "text/html"), "/app.js": ("web/app.js", "text/javascript"),
@@ -17,10 +21,10 @@ ASSETS = {"/favicon.svg": ("web/favicon.svg", "image/svg+xml"), "/": ("web/index
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send(self, status, content, kind, filename=None, display_name=None):
+    def headers_for(self, status, size, content_type, filename=None, display_name=None):
         self.send_response(status)
-        self.send_header("Content-Type", kind + "; charset=utf-8")
-        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -30,6 +34,9 @@ class Handler(BaseHTTPRequestHandler):
                 disposition += "; filename*=UTF-8''" + quote(display_name, safe="")
             self.send_header("Content-Disposition", disposition)
         self.end_headers()
+
+    def send(self, status, content, kind, filename=None, display_name=None):
+        self.headers_for(status, len(content), kind + "; charset=utf-8", filename, display_name)
         self.wfile.write(content)
 
     def result(self, value, status=200):
@@ -43,6 +50,22 @@ class Handler(BaseHTTPRequestHandler):
             self.result({"error": "请使用启动窗口给出的本机地址"}, HTTPStatus.FORBIDDEN)
             return False
         return True
+
+    def send_backup(self):
+        with tempfile.TemporaryDirectory(prefix="lotshift-backup-") as directory:
+            snapshot = Path(directory) / "station.sqlite3"
+            try:
+                self.server.station.backup_to(snapshot)
+            except (OSError, sqlite3.Error, ValueError):
+                self.result({"error": "未能生成完整备份，请检查可用磁盘空间并重试"}, 503)
+                return
+            filename = datetime.now(timezone.utc).strftime("lotshift-%Y%m%dT%H%M%S%fZ.sqlite3")
+            with snapshot.open("rb") as source:
+                self.headers_for(200, snapshot.stat().st_size, "application/vnd.sqlite3", filename)
+                try:
+                    shutil.copyfileobj(source, self.wfile, length=128 * 1024)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
 
     def do_GET(self):
         if not self.local():
@@ -60,6 +83,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.result(station.history(args.get("id", [""])[0]))
             except ValueError as e:
                 self.result({"error": str(e)}, 404)
+        elif url.path == "/station-backup.sqlite3":
+            self.send_backup()
         elif url.path == "/inspection.html":
             try:
                 record, events = station.inspection(args.get("id", [""])[0])
@@ -119,10 +144,21 @@ def open_station(url):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="产线质检交班台")
-    parser.add_argument("--db", type=Path, default=Path.home()/".lotshift-quality"/"station.sqlite3")
+    parser.add_argument("--db", type=Path, help="工位数据库路径")
+    parser.add_argument("--restore-from", type=Path, help="从备份创建新的 --db 工作副本")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--open", action="store_true", help="启动后打开本机浏览器")
     args = parser.parse_args()
+    if args.restore_from:
+        if args.db is None:
+            parser.error("恢复时请用 --db 指定新的工作文件")
+        try:
+            restore_backup(args.restore_from, args.db)
+        except (OSError, sqlite3.Error, ValueError) as e:
+            parser.exit(1, f"恢复失败：{e}\n")
+        print(f"已创建工位副本：{args.db.resolve()}", flush=True)
+    if args.db is None:
+        args.db = Path.home()/".lotshift-quality"/"station.sqlite3"
     try:
         server = serve(args.db, args.port)
     except OSError as e:

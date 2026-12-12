@@ -1,7 +1,10 @@
 """Inspection records and exception handling for a single shift station."""
 import csv
 import io
+import os
 import sqlite3
+import tempfile
+from pathlib import Path
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 
@@ -81,6 +84,37 @@ def parse_csv(raw):
     return rows
 
 
+def save_snapshot(source, destination):
+    if destination.exists():
+        raise FileExistsError(f"目标文件已存在：{destination}")
+    with tempfile.TemporaryDirectory(prefix=".lotshift-", dir=destination.parent) as folder:
+        staged = Path(folder) / "snapshot.sqlite3"
+        with closing(sqlite3.connect(staged)) as target:
+            source.backup(target, pages=256)
+            if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ValueError("备份文件未通过 SQLite 完整性检查")
+            if target.execute("PRAGMA foreign_key_check").fetchone():
+                raise ValueError("备份的处置记录与首检记录不一致")
+        # Publish the completed file without replacing a concurrent writer's file.
+        if os.name == "nt":
+            os.rename(staged, destination)
+        else:
+            os.link(staged, destination)
+
+
+def restore_backup(original, destination):
+    uri = original.resolve(strict=True).as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as source:
+        expected = {"inspections": {*FIELDS, "received", "state", "revision"},
+                    "events": {"id", "record_id", "created", "kind", "operator", "note", "sampled", "defective"}}
+        for table, fields in expected.items():
+            columns = {r[1] for r in source.execute(f"PRAGMA table_info({table})")}
+            if not fields.issubset(columns):
+                raise ValueError("文件不含完整的 Lotshift 抽检和处置表")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        save_snapshot(source, destination)
+
+
 class Station:
     def __init__(self, path):
         self.path = path
@@ -105,6 +139,10 @@ class Station:
             db.execute("PRAGMA foreign_keys=ON")
             with db:
                 yield db
+
+    def backup_to(self, destination):
+        with self.db() as source:
+            save_snapshot(source, destination)
 
     def ingest(self, raw, preview=False):
         rows = parse_csv(raw)

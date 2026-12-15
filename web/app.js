@@ -19,6 +19,7 @@ const open = (row) => row.defective > 0 && row.state !== "已结单";
 let rows = [],
   selected = "",
   page = 0,
+  listRequest = 0,
   detailRequest = 0,
   importRequest = 0,
   csvText = "";
@@ -41,7 +42,15 @@ function notice(message) {
   $("flash").textContent = message;
 }
 async function refresh() {
-  rows = await api("/api/records");
+  const request = ++listRequest;
+  const latest = await api("/api/records");
+  if (request !== listRequest) return;
+  // A detail read may have completed after this list query began.
+  const displayed = new Map(rows.map((row) => [row.record_id, row]));
+  rows = latest.map((row) => {
+    const current = displayed.get(row.record_id);
+    return current?.revision > row.revision ? current : row;
+  });
   const old = $("line").value;
   const lines = [...new Set(rows.map((r) => r.line))].sort();
   $("line").replaceChildren(
@@ -51,7 +60,7 @@ async function refresh() {
   if (lines.includes(old)) $("line").value = old;
   await draw();
 }
-async function draw() {
+async function draw(knownDetail) {
   const line = $("line").value,
     term = $("search").value.trim().toLowerCase(),
     scope = $("scope").value;
@@ -133,15 +142,31 @@ async function draw() {
     $("records").append(box);
   }
   const request = ++detailRequest;
-  const r = view.find((row) => row.record_id === selected);
-  if (!r) {
+  const row = view.find((item) => item.record_id === selected);
+  if (!row) {
     $("detail").innerHTML =
       '<div class="empty">选择一条抽检记录查看批次和处置历史。</div>';
     return;
   }
   $("detail").textContent = "正在读取…";
-  const events = await api("/api/events?id=" + encodeURIComponent(selected));
+  let detail;
+  try {
+    detail = knownDetail?.record.record_id === row.record_id
+      ? knownDetail
+      : await api("/api/inspection?id=" + encodeURIComponent(row.record_id));
+  } catch (error) {
+    if (request === detailRequest) $("detail").textContent = error.message;
+    return;
+  }
   if (request !== detailRequest) return;
+  const {record: r, events} = detail;
+  if (r.revision !== row.revision) {
+    rows = rows.map((item) => item === row ? r : item);
+    if (scope === "open" && !open(r) && drafts.has(r.record_id)) {
+      notice(r.record_id + " 已在其他窗口结单。可在「全部记录」中查看保留的草稿。");
+    }
+    return draw(detail);
+  }
   const history = events
     .map(
       (e) =>

@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "title": "工位交班 · 复检数据与下载表一致",
+  "title": "工位交班 · 复检、CSV 核对与交班留档",
   "cases": [
     {
       "case_id": "QH-01",
       "requirement_id": "QC-HANDOFF",
-      "scenario": "质量员两次复检后，下一班收到的清单体现最新件数和不良数；核对后结单。",
+      "scenario": "质量员两次复检后，核对实时交班表并保存留档。该批次签收后，下一班还能下载交班时的原表。",
       "steps": [
         {
           "action": "visit",
@@ -135,6 +135,34 @@
           "value": "0"
         },
         {
+          "action": "click",
+          "role": "button",
+          "name": "交班留档"
+        },
+        {
+          "action": "fill",
+          "label": "交班人",
+          "value": "样例交班人"
+        },
+        {
+          "action": "click",
+          "role": "button",
+          "name": "保存交班清单"
+        },
+        {
+          "action": "expectText",
+          "text": "已保存交班留档 #1，共 3 条未结记录。"
+        },
+        {
+          "action": "expectCsvCell",
+          "role": "link",
+          "name": "下载留档 CSV",
+          "keyColumn": "记录号",
+          "keyValue": "INS-107",
+          "column": "最近复检件数",
+          "value": "8"
+        },
+        {
           "action": "fill",
           "label": "经办人",
           "value": "样例交班人"
@@ -162,6 +190,24 @@
           "action": "expectRole",
           "role": "link",
           "name": "导出批次处置单"
+        },
+        {
+          "action": "expectCsvCell",
+          "role": "link",
+          "name": "下载留档 CSV",
+          "keyColumn": "记录号",
+          "keyValue": "INS-107",
+          "column": "最近复检不良数",
+          "value": "0"
+        },
+        {
+          "action": "expectCsvCell",
+          "role": "link",
+          "name": "下载留档 CSV",
+          "keyColumn": "记录号",
+          "keyValue": "INS-107",
+          "column": "状态",
+          "value": "待确认"
         }
       ]
     }

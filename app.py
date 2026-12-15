@@ -84,6 +84,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.result({"record": record, "events": events} if url.path == "/api/inspection" else events)
             except ValueError as e:
                 self.result({"error": str(e)}, 404)
+        elif url.path == "/api/handoffs":
+            before = args.get("before", ["0"])[0]
+            if not before.isascii() or not before.isdecimal() or len(before) > 15:
+                self.result({"error": "留档分页位置无效"}, 400)
+                return
+            self.result(station.archives(int(before)))
+        elif url.path == "/handoff-archive.csv":
+            identifier = args.get("id", [""])[0]
+            content = None
+            if identifier.isascii() and identifier.isdecimal() and len(identifier) <= 15:
+                content = station.archived_csv(int(identifier))
+            if content is None:
+                self.result({"error": "找不到这份交班留档"}, 404)
+                return
+            self.send(200, content.encode(), "text/csv", f"shift-handoff-{int(identifier)}.csv")
         elif url.path == "/station-backup.sqlite3":
             self.send_backup()
         elif url.path == "/inspection.html":
@@ -117,6 +132,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("请求应为对象")
             if self.path in ("/api/preview", "/api/import"):
                 self.result(self.server.station.ingest(data.get("csv"), self.path == "/api/preview"))
+            elif self.path == "/api/handoffs":
+                self.result(self.server.station.archive_handoff(data))
             elif self.path == "/api/action":
                 self.result({"state": self.server.station.act(data.get("id"), data)})
             else:

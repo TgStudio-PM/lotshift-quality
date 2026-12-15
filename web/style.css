@@ -363,3 +363,34 @@ dialog::backdrop {
 .backup summary {
   cursor: pointer;
 }
+
+.archive-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+.archive-form p {
+  margin: 0;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+.archive-form label {
+  min-width: 0;
+}
+.archive-items {
+  list-style: none;
+  padding: 0;
+}
+.archive-items li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.archive-items span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

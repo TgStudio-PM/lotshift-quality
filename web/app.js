@@ -64,6 +64,7 @@ async function draw(knownDetail) {
   const line = $("line").value,
     term = $("search").value.trim().toLowerCase(),
     scope = $("scope").value;
+  $("archiveLine").textContent = line || "全部产线";
   const group = rows.filter((r) => !line || r.line === line);
   $("total").textContent = group.length;
   for (const [id, state] of Object.entries({
@@ -291,6 +292,76 @@ async function draw(knownDetail) {
   };
   $("detail").firstElementChild.append(form);
 }
+let archiveRequest = 0;
+let pendingArchive;
+async function loadArchives(before = 0) {
+  const request = ++archiveRequest;
+  const status = $("archiveStatus");
+  try {
+    const {items, next_before} = await api("/api/handoffs?before=" + before);
+    if (request !== archiveRequest) return;
+    const entries = items.map((item) => {
+      const row = document.createElement("li");
+      const label = document.createElement("span");
+      label.textContent = [
+        "#" + item.id,
+        new Date(item.created).toLocaleString(),
+        item.line || "全部产线",
+        item.operator,
+        item.record_count + " 条未结记录",
+      ].join(" · ");
+      const download = document.createElement("a");
+      download.className = "btn";
+      download.href = "/handoff-archive.csv?id=" + item.id;
+      download.textContent = "下载留档 CSV";
+      download.download = "";
+      row.append(label, download);
+      return row;
+    });
+    $("archiveItems").replaceChildren(...entries);
+    $("latestArchives").hidden = before === 0;
+    $("olderArchives").hidden = next_before === null;
+    $("olderArchives").onclick = () => loadArchives(next_before);
+    if (!entries.length) status.textContent = "本工位暂无交班留档。";
+    else status.textContent = "";
+  } catch (error) {
+    if (request === archiveRequest) status.textContent = error.message;
+  }
+}
+$("toggleArchive").onclick = () => {
+  const panel = $("handoffArchive");
+  panel.hidden = !panel.hidden;
+  $("toggleArchive").setAttribute("aria-expanded", String(!panel.hidden));
+  if (!panel.hidden) {
+    $("archiveForm").elements.operator.focus();
+    loadArchives();
+  }
+};
+$("latestArchives").onclick = () => loadArchives();
+$("archiveForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const status = $("archiveStatus");
+  const form = $("archiveForm");
+  const submit = form.querySelector("button");
+  if (submit.disabled) return;
+  const operator = form.elements.operator.value.trim();
+  const line = $("line").value;
+  if (!pendingArchive || pendingArchive.operator !== operator || pendingArchive.line !== line) {
+    pendingArchive = {operator, line, request_id: crypto.randomUUID()};
+  }
+  submit.disabled = true;
+  try {
+    const item = await api("/api/handoffs", pendingArchive);
+    pendingArchive = undefined;
+    await loadArchives();
+    status.textContent = "已保存交班留档 #" + item.id + "，共 " + item.record_count + " 条未结记录。";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+};
+
 function openImport() {
   ++importRequest;
   csvText = "";

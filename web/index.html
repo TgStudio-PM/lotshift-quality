@@ -27,7 +27,8 @@
         <div class="actions">
           <a id="export" class="btn" href="/handoff.csv" download
             >导出交班清单</a
-          ><button class="primary" id="import">导入抽检</button>
+          ><button id="toggleArchive" aria-expanded="false" aria-controls="handoffArchive">交班留档</button>
+          <button class="primary" id="import">导入抽检</button>
         </div>
       </div>
       <div id="flash" role="status" aria-live="polite"></div>
@@ -64,9 +65,24 @@
           <div id="detail"></div>
         </section>
       </div>
+      <section class="backup" id="handoffArchive" hidden aria-labelledby="archiveHeading">
+        <h2 id="archiveHeading">交班留档记录</h2>
+        <p>保存该产线此刻的未结清单。接班后仍可下载这份原始记录。</p>
+        <form id="archiveForm" class="archive-form">
+          <p>留档范围 <strong id="archiveLine">全部产线</strong></p>
+          <label>交班人<input name="operator" required maxlength="80" /></label>
+          <button class="primary" type="submit">保存交班清单</button>
+        </form>
+        <p id="archiveStatus" role="status"></p>
+        <ul id="archiveItems" class="archive-items" aria-label="交班留档记录"></ul>
+        <div class="actions">
+          <button id="latestArchives" type="button" hidden>查看最新留档</button>
+          <button id="olderArchives" type="button" hidden>查看较早留档</button>
+        </div>
+      </section>
       <details class="backup">
         <summary>工位备份</summary>
-        <p>备份包含所有产线已登记的抽检和处置历史，可用于换机或恢复。未提交的表单草稿保留在当前网页中。</p>
+        <p>备份包含所有产线已登记的抽检、处置历史和交班留档，可用于换机或恢复。未提交的表单草稿保留在当前网页中。</p>
         <a class="btn" href="/station-backup.sqlite3" download>下载整台工位备份</a>
       </details>
     </main>

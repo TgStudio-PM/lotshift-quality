@@ -75,6 +75,20 @@ async function verify() {
     assert.equal(record[columns.indexOf('首检人')], 'Li');
     assert.equal(record[columns.indexOf('最近复检件数')], '6');
     assert.equal(record[columns.indexOf('最近复检不良数')], '1');
+    await page.getByLabel('产线', {exact:true}).selectOption('包装线');
+    await page.getByText('交班留档', {exact:true}).click();
+    await page.getByLabel('交班人', {exact:true}).fill('早班交班人');
+    await page.getByRole('button', {name:'保存交班清单'}).click();
+    await page.locator('#archiveStatus').getByText(/已保存交班留档.*1 条未结记录/).waitFor();
+    await page.locator('#archiveItems').getByText(/包装线 · 早班交班人 · 1 条未结记录/).waitFor();
+    const openArchivedFile = async (window) => {
+      const ready = window.waitForEvent('download');
+      await window.getByRole('link', {name:'下载留档 CSV'}).click();
+      return readFile(await (await ready).path());
+    };
+    const archived = await openArchivedFile(page);
+    assert.equal(archived.toString('utf8').replace(/^\uFEFF/, ''), exportText.replace(/^\uFEFF/, ''));
+    await page.getByLabel('产线', {exact:true}).selectOption('');
     await page.getByRole('button', {name:'导入抽检',exact:true}).click();
     await page.locator('#file').setInputFiles({name:'utf8.csv',mimeType:'text/csv',
       buffer:Buffer.from(chineseHeader+'QC-1,包装线,B-1,A,Li,10,1,label,2026-12-10\n')});
@@ -147,6 +161,8 @@ async function verify() {
       ['登记复检', 'Other shift', '7', '0'], ['确认结单', 'Other shift', '—', '—'],
     ]);
     assert.ok(!(await document.locator('body').innerText()).includes('AL-2607'));
+    assert.ok((await openArchivedFile(page)).equals(archived));
+    assert.ok(!(await (await page.request.get(url + '/handoff.csv')).text()).includes('QC-1'));
     await document.emulateMedia({media: 'print'});
     assert.ok(await document.getByRole('heading', {name: '处置历史'}).isVisible());
     await reader.close();
@@ -178,6 +194,8 @@ async function verify() {
       assert.equal(await copied.locator('.history li').count(), 6);
       const records = async endpoint => (await copied.request.get(endpoint + '/api/records')).json();
       assert.deepEqual(await records(address), await records(url));
+      await copied.getByText('交班留档', {exact:true}).click();
+      assert.ok((await openArchivedFile(copied)).equals(archived));
       const change = await copied.request.post(address + '/api/action',{data:{
         id:'INS-107', revision:0, action:'recheck', operator:'Receiver', sampled:10, defective:0, note:'接收工位复检',
       }});

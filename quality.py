@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
+from uuid import UUID
 
 FIELDS = ("record_id", "line", "lot", "shift", "inspector", "sampled", "defective", "defect", "inspected_on")
 CHINESE_HEADERS = dict(zip(
@@ -130,6 +131,10 @@ class Station:
                     created TEXT NOT NULL, kind TEXT NOT NULL, operator TEXT NOT NULL,
                     note TEXT NOT NULL, sampled INTEGER, defective INTEGER);
                 CREATE INDEX IF NOT EXISTS events_by_inspection ON events(record_id,id);
+                CREATE TABLE IF NOT EXISTS handoff_archives (
+                    id INTEGER PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, line TEXT NOT NULL,
+                    created TEXT NOT NULL, operator TEXT NOT NULL, record_count INTEGER NOT NULL,
+                    content TEXT NOT NULL);
             """)
 
     @contextmanager
@@ -222,20 +227,68 @@ class Station:
         return state
 
     def handoff(self, line=""):
+        with self.db() as db:
+            content, _ = self._handoff_csv(db, line)
+            return content
+
+    @staticmethod
+    def _handoff_csv(db, line):
         buf = io.StringIO(newline="")
         writer = csv.writer(buf)
         writer.writerow(("产线","批次","记录号","检验日期","原班次","缺陷","原抽检数","原不良数","状态","最近经办人","最近说明","下一步",
                          "首检人","最近复检时间（UTC）","最近复检件数","最近复检不良数"))
         actions = {STATES[0]:"安排复检", STATES[1]:"处理缺陷后再复检", STATES[2]:"核对复检证据并确认"}
+        rows = db.execute("""SELECT i.*,e.operator,e.note,e.created AS rechecked_at,
+                                e.sampled AS rechecked_samples,e.defective AS rechecked_defects FROM inspections i
+            LEFT JOIN events e ON e.id=(SELECT MAX(id) FROM events WHERE record_id=i.record_id)
+            WHERE i.defective>0 AND i.state!=? AND (?='' OR i.line=?) ORDER BY i.line,i.lot,i.record_id""",
+                          (STATES[3],line,line))
+        count = 0
+        for row in rows:
+            values = [row[k] for k in ("line","lot","record_id","inspected_on","shift","defect","sampled","defective","state","operator","note")]
+            values.append(actions[row["state"]])
+            values.extend(row[k] for k in ("inspector","rechecked_at","rechecked_samples","rechecked_defects"))
+            writer.writerow(["'"+v if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@")) else v for v in values])
+            count += 1
+        return "\ufeff" + buf.getvalue(), count
+
+    def archive_handoff(self, data):
+        request_id = text(data.get("request_id"), "留档请求号", 36)
+        try:
+            canonical = str(UUID(request_id))
+        except ValueError as error:
+            raise ValueError("留档请求号无效") from error
+        if canonical != request_id:
+            raise ValueError("留档请求号无效")
+        operator = text(data.get("operator"), "交班人", 80)
+        line = data.get("line", "")
+        if line != "":
+            line = text(line, "产线")
         with self.db() as db:
-            rows = db.execute("""SELECT i.*,e.operator,e.note,e.created AS rechecked_at,
-                                        e.sampled AS rechecked_samples,e.defective AS rechecked_defects FROM inspections i
-                LEFT JOIN events e ON e.id=(SELECT MAX(id) FROM events WHERE record_id=i.record_id)
-                WHERE i.defective>0 AND i.state!=? AND (?='' OR i.line=?) ORDER BY i.line,i.lot,i.record_id""",
-                              (STATES[3],line,line))
-            for r in rows:
-                values = [r[k] for k in ("line","lot","record_id","inspected_on","shift","defect","sampled","defective","state","operator","note")]
-                values.append(actions[r["state"]])
-                values.extend(r[k] for k in ("inspector","rechecked_at","rechecked_samples","rechecked_defects"))
-                writer.writerow(["'"+v if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@")) else v for v in values])
-        return "\ufeff"+buf.getvalue()
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("""SELECT id,line,created,operator,record_count
+                FROM handoff_archives WHERE request_id=?""", (request_id,)).fetchone()
+            if existing is not None:
+                if (existing["operator"], existing["line"]) != (operator, line):
+                    raise Conflict("同一留档请求的交班人或产线已变化，请重新提交")
+                return dict(existing)
+            if line and not db.execute("SELECT 1 FROM inspections WHERE line=? LIMIT 1", (line,)).fetchone():
+                raise ValueError("该产线无抽检记录，请核对产线")
+            content, count = self._handoff_csv(db, line)
+            created = now()
+            cur = db.execute("""INSERT INTO handoff_archives(request_id,line,created,operator,record_count,content)
+                VALUES(?,?,?,?,?,?)""", (request_id, line, created, operator, count, content))
+            return dict(id=cur.lastrowid, line=line, created=created, operator=operator, record_count=count)
+
+    def archives(self, before):
+        with self.db() as db:
+            rows = db.execute("""SELECT id,line,created,operator,record_count FROM handoff_archives
+                WHERE (?=0 OR id<?) ORDER BY id DESC LIMIT 21""", (before, before)).fetchall()
+        visible = [dict(row) for row in rows[:20]]
+        cursor = visible[-1]["id"] if len(rows) > 20 else None
+        return dict(items=visible, next_before=cursor)
+
+    def archived_csv(self, archive_id):
+        with self.db() as db:
+            row = db.execute("SELECT content FROM handoff_archives WHERE id=?", (archive_id,)).fetchone()
+        return row["content"] if row is not None else None

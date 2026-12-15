@@ -5,6 +5,7 @@ from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
+from uuid import uuid4
 
 from quality import CHINESE_HEADERS, Conflict, Station, restore_backup
 
@@ -65,6 +66,41 @@ class QualityTest(unittest.TestCase):
         with self.assertRaises(Conflict):
             self.act("recheck",3)
         self.assertEqual([e["kind"] for e in self.db.history("A")],["recheck","recheck","close"])
+
+    def test_handoff_archives_preserve_original_csv_and_survive_backup(self):
+        self.inspect(A + B.replace("14,0,,", "14,1,划伤,"))
+        self.act("recheck", 0, 8, 0)
+        slip = dict(request_id=str(uuid4()), operator="早班交班人", line="L1")
+        expected = self.db.handoff("L1")
+        archived = self.db.archive_handoff(slip)
+        self.assertEqual(archived["record_count"], 1)
+        self.assertEqual(self.db.archived_csv(archived["id"]), expected)
+        self.assertNotIn("LOT-4", expected)
+        self.act("close", 1, "", "")
+        self.assertNotIn("LOT-3", self.db.handoff("L1"))
+        self.assertEqual(self.db.archive_handoff(slip), archived)
+        with self.assertRaises(Conflict):
+            self.db.archive_handoff({**slip, "operator": "其他人"})
+        new = self.db.archive_handoff({**slip, "request_id": str(uuid4())})
+        self.assertEqual(new["record_count"], 0)
+        self.assertNotIn("LOT-3", self.db.archived_csv(new["id"]))
+        backup = self.path.with_name("backup.sqlite3")
+        self.db.backup_to(backup)
+        restored = self.path.with_name("restored.sqlite3")
+        restore_backup(backup, restored)
+        self.assertEqual(Station(restored).archived_csv(archived["id"]), expected)
+
+    def test_handoff_archive_pages_are_reachable_after_new_insert(self):
+        self.inspect()
+        records = [
+            self.db.archive_handoff(dict(request_id=str(uuid4()), operator="早班", line="L1"))
+            for _ in range(21)
+        ]
+        current = self.db.archives(0)
+        self.assertEqual(current["items"], list(reversed(records[1:])))
+        self.db.archive_handoff(dict(request_id=str(uuid4()), operator="Next"))
+        older = self.db.archives(current["next_before"])
+        self.assertEqual(older, dict(items=records[:1], next_before=None))
 
     def test_inspection_date(self):
         with self.assertRaisesRegex(ValueError, "检验日期"):

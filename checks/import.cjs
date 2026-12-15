@@ -92,8 +92,13 @@ async function verify() {
       id: 'QC-1', revision, action: 'recheck', operator: 'Other shift', sampled: 8, defective: 0, note: 'Second shift sample',
     }});
     assert.ok(changed.ok());
-    await page.getByRole('button', {name: '刷新记录'}).click();
+    await page.getByLabel('搜索批次或单号').fill('no-such-lot');
+    await detail.getByText(/选择一条抽检记录/).waitFor();
+    await page.getByLabel('搜索批次或单号').fill('QC-1');
     await detail.getByText(/Second shift sample/).waitFor();
+    assert.equal(await detail.locator('.badge').innerText(), '待确认');
+    assert.equal(await page.locator('.record .badge').innerText(), '待确认');
+    assert.equal(await page.locator('#ready').innerText(), '1');
     assert.ok(await detail.getByRole('button', {name: '登记复检'}).isDisabled());
     assert.equal(await detail.getByLabel('复检不良数').inputValue(), '2');
     await detail.getByRole('button', {name: '已核对最新记录，继续编辑'}).click();
@@ -119,8 +124,8 @@ async function verify() {
     assert.ok((await page.request.post(url + '/api/action', {data: {...decision, revision: latest.revision + 1,
       sampled: '', defective: '', action: 'close', note: 'Closed by other shift'}})).ok());
     await page.getByLabel('记录范围').selectOption('all');
-    await page.getByRole('button', {name: '刷新记录'}).click();
     await detail.getByText(/该记录已结单。下方内容/).waitFor();
+    assert.equal(await page.locator('.record .badge').innerText(), '已结单');
     assert.equal(await detail.getByLabel('复检件数').inputValue(), '5');
     assert.ok(!(await detail.getByLabel('复检件数').isEditable()));
     await detail.getByRole('button', {name: '清除此条草稿'}).click();

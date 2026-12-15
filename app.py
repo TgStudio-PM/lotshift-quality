@@ -78,9 +78,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, (ROOT / file).read_bytes(), kind)
         elif url.path == "/api/records":
             self.result(station.records())
-        elif url.path == "/api/events":
+        elif url.path in ("/api/inspection", "/api/events"):
             try:
-                self.result(station.history(args.get("id", [""])[0]))
+                record, events = station.inspection(args.get("id", [""])[0])
+                self.result({"record": record, "events": events} if url.path == "/api/inspection" else events)
             except ValueError as e:
                 self.result({"error": str(e)}, 404)
         elif url.path == "/station-backup.sqlite3":

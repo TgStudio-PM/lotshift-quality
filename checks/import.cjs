@@ -99,8 +99,31 @@ async function verify() {
     await page.getByLabel('产线', {exact:true}).selectOption('包装线');
     await page.getByText('交班留档', {exact:true}).click();
     await page.getByLabel('交班人', {exact:true}).fill('早班交班人');
+    const archiveAttempts = [];
+    const loseSavedArchiveResponse = async route => {
+      archiveAttempts.push(route.request().postData());
+      if (archiveAttempts.length === 1) {
+        const saved = await route.fetch();
+        assert.equal((await saved.json()).id, 1);
+        await route.abort();
+      } else {
+        await route.continue();
+      }
+    };
+    await page.route('**/api/handoffs', loseSavedArchiveResponse);
     await page.getByRole('button', {name:'保存交班清单'}).click();
-    await page.locator('#archiveStatus').getByText(/已保存交班留档.*1 条未结记录/).waitFor();
+    await page.locator('#archiveReceipt').getByText(/暂未收到保存结果/).waitFor({timeout:4000});
+    await page.reload();
+    await page.getByText('交班留档', {exact:true}).click();
+    await page.locator('#archivePendingText').getByText(/包装线 · 早班交班人/).waitFor({timeout:4000});
+    await page.getByRole('button', {name:'重试上次留档'}).click();
+    const archiveReceipt = page.locator('#archiveReceipt');
+    await archiveReceipt.getByText('已保存交班留档 #1，共 1 条未结记录。', {exact:true}).waitFor({timeout:4000});
+    assert.ok(await page.locator('#pendingArchive').isHidden());
+    await page.unroute('**/api/handoffs', loseSavedArchiveResponse);
+    const priorReceipts = await (await page.request.get(url + '/api/handoffs')).json();
+    assert.deepEqual(priorReceipts.items.map(item => item.id), [1]);
+    assert.equal(archiveAttempts[0], archiveAttempts[1]);
     await page.locator('#archiveItems').getByText(/包装线 · 早班交班人 · 1 条未结记录/).waitFor();
     const openArchivedFile = async (window) => {
       if (await window.locator('#handoffArchive').isHidden()) {
@@ -116,6 +139,7 @@ async function verify() {
     await archiveFilter.getByRole('button', {name:'查询留档'}).click();
     await page.getByText('没有符合条件的交班留档。', {exact:true}).waitFor();
     assert.equal(await page.getByRole('link', {name:'下载留档 CSV'}).count(), 0);
+    assert.match(await archiveReceipt.innerText(), /已保存交班留档 #1/);
     await archiveFilter.getByLabel('查找留档').fill('#1');
     await archiveFilter.getByRole('button', {name:'查询留档'}).click();
     assert.ok((await openArchivedFile(page)).equals(archived));

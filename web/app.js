@@ -69,7 +69,11 @@ async function restoreDrafts() {
     // A browser without session storage still supports memory-only drafts.
   }
 }
+function showDraftCount() {
+  $("draftRange").textContent = "本页草稿（" + drafts.size + "）";
+}
 function persistDrafts() {
+  showDraftCount();
   if (canPersistDrafts) {
     try {
       if (drafts.size) {
@@ -114,6 +118,7 @@ async function draw(knownDetail) {
     term = $("search").value.trim().toLowerCase(),
     scope = $("scope").value;
   $("archiveLine").textContent = line || "全部产线";
+  showDraftCount();
   const group = rows.filter((r) => !line || r.line === line);
   $("total").textContent = group.length;
   for (const [id, state] of Object.entries({
@@ -123,11 +128,14 @@ async function draw(knownDetail) {
   }))
     $(id).textContent = group.filter((r) => r.state === state).length;
   $("export").href = "/handoff.csv?line=" + encodeURIComponent(line);
+  const matchesScope = {
+    all: () => true,
+    open,
+    closed: (row) => row.state === "已结单",
+    drafts: (row) => drafts.has(row.record_id),
+  }[scope];
   const filtered = group.filter(
-    (r) =>
-      (scope === "all" ||
-        (scope === "open" ? open(r) : r.state === "已结单")) &&
-      (r.lot + " " + r.record_id).toLowerCase().includes(term),
+    (r) => matchesScope(r) && (r.lot + " " + r.record_id).toLowerCase().includes(term),
   );
   page = Math.max(0, Math.min(page, Math.ceil(filtered.length / 20) - 1));
   const view = filtered.slice(page * 20, page * 20 + 20);
@@ -137,10 +145,12 @@ async function draw(knownDetail) {
   if (!view.length) {
     const box = document.createElement("div");
     box.className = "empty";
-    box.textContent = rows.length
-      ? "当前条件下没有记录。可切换范围或搜索其他批次。"
-      : "本工位尚无抽检记录。导入本班 CSV，或载入示例体验复检流程。";
-    if (!rows.length) {
+    box.textContent = scope === "drafts" && !drafts.size
+      ? "当前标签页暂无复检草稿。"
+      : rows.length
+        ? "当前条件下没有记录。可切换范围或搜索其他批次。"
+        : "本工位尚无抽检记录。导入本班 CSV，或载入示例体验复检流程。";
+    if (!rows.length && scope !== "drafts") {
       const b = document.createElement("button");
       b.textContent = "选择抽检数据";
       b.onclick = openImport;
@@ -308,7 +318,8 @@ async function draw(knownDetail) {
       review.onclick = () => {
         drafts.delete(r.record_id);
         persistDrafts();
-        form.remove();
+        if ($("scope").value === "drafts") draw().catch((error) => notice(error.message));
+        else form.remove();
       };
     }
     form.prepend(warning, review);

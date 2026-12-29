@@ -434,8 +434,12 @@ $("archiveForm").onsubmit = async (event) => {
   }
 };
 
+function setImportInputs(disabled) {
+  for (const id of ["file", "encoding", "sample"]) $(id).disabled = disabled;
+}
 function openImport() {
   ++importRequest;
+  setImportInputs(false);
   csvText = "";
   $("file").value = "";
   $("encoding").value = "utf-8";
@@ -496,21 +500,38 @@ $("sample").onclick = () => {
 };
 $("import").onclick = openImport;
 $("confirmImport").onclick = async () => {
-  $("confirmImport").disabled = true;
+  const submit = $("confirmImport");
+  if (submit.disabled || !csvText) return;
+  const request = importRequest;
+  const currentDialog = () => request === importRequest && $("dialog").open;
+  submit.disabled = true;
+  setImportInputs(true);
+  $("preview").textContent = "正在提交这份抽检表…";
+  let result;
   try {
-    const result = await api("/api/import", { csv: csvText });
+    result = await api("/api/import", { csv: csvText });
+  } catch (error) {
+    const message = "未取得成功的导入结果。可重试同一份文件。 " + error.message;
+    if (currentDialog()) $("preview").textContent = message;
+    else notice(message);
+    return;
+  } finally {
+    if (currentDialog()) {
+      setImportInputs(false);
+      submit.disabled = false;
+    }
+  }
+  if (currentDialog()) {
     $("dialog").close();
-    notice(
-      "已导入 " +
-        result.added +
-        " 条抽检记录，新增 " +
-        result.issues +
-        " 张复检单。",
-    );
     page = 0;
+  }
+  const summary = "已导入 " + result.added + " 条抽检记录，新增 " + result.issues + " 张复检单。" +
+    (result.repeated ? " 已有 " + result.repeated + " 条相同记录。" : "");
+  notice(summary);
+  try {
     await refresh();
-  } catch (e) {
-    $("preview").textContent = e.message;
+  } catch (error) {
+    notice(summary + " 台账暂未刷新，可点击「刷新记录」。 " + error.message);
   }
 };
 for (const id of ["line", "scope", "search"])

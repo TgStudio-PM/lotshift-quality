@@ -48,9 +48,9 @@ def counts(sampled, defective):
 def parse_csv(raw):
     if not isinstance(raw, str):
         raise ValueError("请选择 UTF-8 CSV")
-    reader = csv.DictReader(io.StringIO(raw.removeprefix("\ufeff"), newline=""), strict=True)
+    reader = csv.reader(io.StringIO(raw.removeprefix("\ufeff"), newline=""), strict=True)
     try:
-        headers = reader.fieldnames or []
+        headers = next(reader, [])
     except csv.Error as e:
         raise ValueError("CSV 表头无法解析，请检查引号是否成对、表头字段是否过长") from e
     canonical = [CHINESE_HEADERS.get(name.strip(), name.strip()) for name in headers]
@@ -58,14 +58,16 @@ def parse_csv(raw):
         raise ValueError("表头有重复列，同一字段的中英文列名只能保留一个")
     if len(canonical) != len(FIELDS) or set(canonical) != set(FIELDS):
         raise ValueError("表头应包含 " + "、".join(CHINESE_HEADERS) + "（也可使用对应的英文列名）")
-    reader.fieldnames = canonical
     rows = []
     try:
-        for source in reader:
+        for values in reader:
+            if not values:
+                continue
             if len(rows) >= 10000:
                 raise ValueError("每次最多 10000 条")
-            if None in source or None in source.values():
+            if len(values) != len(canonical):
                 raise ValueError("列数与表头不一致")
+            source = dict(zip(canonical, values))
             row = {f: text(source[f], f) for f in FIELDS[:5]}
             try:
                 day = date.fromisoformat(source["inspected_on"])
@@ -78,7 +80,9 @@ def parse_csv(raw):
             description = source["defect"].strip()
             row.update(sampled=n, defective=d, defect=text(description, "缺陷描述") if d or description else "")
             rows.append((reader.line_num, row))
-    except (ValueError, csv.Error) as e:
+    except csv.Error as e:
+        raise ValueError(f"CSV 第 {reader.line_num} 行无法解析，请检查引号是否成对、字段是否过长") from e
+    except ValueError as e:
         raise ValueError(f"CSV 第 {reader.line_num} 行：{e}") from e
     if not rows:
         raise ValueError("文件中没有抽检记录")

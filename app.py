@@ -11,6 +11,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
+from uuid import uuid4
 
 from inspection_report import inspection_report
 from quality import CHINESE_HEADERS, Conflict, Station, now, restore_backup
@@ -76,6 +77,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in ASSETS:
             file, kind = ASSETS[url.path]
             self.send(200, (ROOT / file).read_bytes(), kind)
+        elif url.path == "/api/draft-session":
+            self.result({"scope": self.server.draft_scope})
         elif url.path == "/api/records":
             self.result(station.records())
         elif url.path in ("/api/inspection", "/api/events"):
@@ -148,6 +151,7 @@ def serve(db_path, port):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.station = Station(db_path)
+    server.draft_scope = uuid4().hex
     return server
 
 

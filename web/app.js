@@ -15,6 +15,11 @@ const badge = (state) =>
   escapeText(state) +
   "</span>";
 const drafts = new Map();
+const draftStorageKey = "lotshift.recheck-drafts.v1";
+const draftFields = ["operator", "sampled", "defective", "note"];
+let draftScope;
+let canPersistDrafts = false;
+let warnedAboutDrafts = false;
 const open = (row) => row.defective > 0 && row.state !== "已结单";
 let rows = [],
   selected = "",
@@ -41,9 +46,53 @@ async function api(path, data) {
 function notice(message) {
   $("flash").textContent = message;
 }
+async function restoreDrafts() {
+  try {
+    const { scope } = await api("/api/draft-session");
+    if (typeof scope !== "string" || !scope) return;
+    const saved = JSON.parse(sessionStorage.getItem(draftStorageKey));
+    if (saved?.scope === scope && Array.isArray(saved.entries)) {
+      for (const entry of saved.entries) {
+        if (!Array.isArray(entry) || typeof entry[0] !== "string") continue;
+        const [recordId, draft] = entry;
+        if (Number.isSafeInteger(draft?.revision) && draft.revision >= 0 &&
+          draftFields.every((field) => typeof draft.values?.[field] === "string")) {
+          drafts.set(recordId, draft);
+        }
+      }
+    } else if (saved !== null) {
+      sessionStorage.removeItem(draftStorageKey);
+    }
+    draftScope = scope;
+    canPersistDrafts = true;
+  } catch {
+    // A browser without session storage still supports memory-only drafts.
+  }
+}
+function persistDrafts() {
+  if (canPersistDrafts) {
+    try {
+      if (drafts.size) {
+        sessionStorage.setItem(draftStorageKey, JSON.stringify({ scope: draftScope, entries: [...drafts] }));
+      } else {
+        sessionStorage.removeItem(draftStorageKey);
+      }
+      return;
+    } catch {
+      canPersistDrafts = false;
+      // Avoid restoring an older draft after a failed write.
+      try { sessionStorage.removeItem(draftStorageKey); } catch {}
+    }
+  }
+  if (drafts.size && !warnedAboutDrafts) {
+    notice("浏览器暂存不可用，刷新前请先登记或复制当前草稿。");
+    warnedAboutDrafts = true;
+  }
+}
+const draftsReady = restoreDrafts();
 async function refresh() {
   const request = ++listRequest;
-  const latest = await api("/api/records");
+  const [latest] = await Promise.all([api("/api/records"), draftsReady]);
   if (request !== listRequest) return;
   // A detail read may have completed after this list query began.
   const displayed = new Map(rows.map((row) => [row.record_id, row]));
@@ -232,6 +281,7 @@ async function draw(knownDetail) {
     } else {
       drafts.delete(r.record_id);
     }
+    persistDrafts();
   };
   form.oninput = saveDraft;
   if (needsReview || !open(r)) {
@@ -255,7 +305,11 @@ async function draw(knownDetail) {
       for (const field of inputs) field.readOnly = true;
       actions.replaceChildren();
       review.textContent = "清除此条草稿";
-      review.onclick = () => { drafts.delete(r.record_id); form.remove(); };
+      review.onclick = () => {
+        drafts.delete(r.record_id);
+        persistDrafts();
+        form.remove();
+      };
     }
     form.prepend(warning, review);
   }
@@ -281,7 +335,10 @@ async function draw(knownDetail) {
         revision: r.revision,
         action,
       });
-      if (drafts.get(r.record_id) === submittedDraft) drafts.delete(r.record_id);
+      if (drafts.get(r.record_id) === submittedDraft) {
+        drafts.delete(r.record_id);
+        persistDrafts();
+      }
       notice(r.record_id + " 已更新为" + result.state);
       await refresh();
     } catch (err) {
@@ -448,3 +505,7 @@ for (const id of ["line", "scope", "search"])
   });
 $("reload").onclick = () => refresh().catch((e) => notice(e.message));
 refresh().catch((e) => notice(e.message));
+
+window.addEventListener("beforeunload", (event) => {
+  if (!canPersistDrafts && drafts.size) event.preventDefault();
+});

@@ -92,7 +92,10 @@ class Handler(BaseHTTPRequestHandler):
             if not before.isascii() or not before.isdecimal() or len(before) > 15:
                 self.result({"error": "留档分页位置无效"}, 400)
                 return
-            self.result(station.archives(int(before)))
+            try:
+                self.result(station.archives(int(before), args.get("q", [""])[0]))
+            except ValueError as error:
+                self.result({"error": str(error)}, 400)
         elif url.path == "/handoff-archive.csv":
             identifier = args.get("id", [""])[0]
             content = None

@@ -67,6 +67,25 @@ class StationHTTPTest(unittest.TestCase):
             self.assertEqual(json.load(response), before)
 
 
+    def test_broken_quoted_record_reports_the_bad_line_and_writes_nothing(self):
+        header = "record_id,line,lot,shift,inspector,sampled,defective,defect,inspected_on"
+        data = header + '\nCSV-OK,L1,L-1,day,Lin,12,1,mark,2026-12-29\nCSV-BAD,L1,L-2,day,Lin,12,1,"open'
+        with urlopen(self.url + "/api/records") as response:
+            before = json.load(response)
+        for route in ("/api/preview", "/api/import"):
+            for document, location in (
+                (data, "第 3 行无法解析"),
+                (data.replace("\nCSV-BAD", "\n\nCSV-BAD") + "\ncontinuation", "第 4 行起（读至第 5 行）"),
+            ):
+                with self.subTest(route=route, location=location), self.assertRaises(HTTPError) as failure:
+                    self.post(route, {"csv": document})
+                self.assertEqual(failure.exception.code, 400)
+                error = json.load(failure.exception)["error"]
+                self.assertIn(location, error)
+                self.assertIn("引号", error)
+        with urlopen(self.url + "/api/records") as response:
+            self.assertEqual(json.load(response), before)
+
     def test_disposition_record_is_scoped_and_preserves_text(self):
         key = "REPORT-A"
         header = "record_id,line,lot,shift,inspector,sampled,defective,defect,inspected_on"

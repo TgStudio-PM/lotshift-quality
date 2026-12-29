@@ -24,7 +24,8 @@ async function verify() {
     ]);
     const url = ready.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
     browser = await chromium.launch();
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage();
     await page.goto(url);
     await page.getByRole('button', {name: '导入抽检', exact: true}).click();
     const templateReady = page.waitForEvent('download');
@@ -82,6 +83,9 @@ async function verify() {
     await page.locator('#archiveStatus').getByText(/已保存交班留档.*1 条未结记录/).waitFor();
     await page.locator('#archiveItems').getByText(/包装线 · 早班交班人 · 1 条未结记录/).waitFor();
     const openArchivedFile = async (window) => {
+      if (await window.locator('#handoffArchive').isHidden()) {
+        await window.getByRole('button', {name:'交班留档', exact:true}).click();
+      }
       const ready = window.waitForEvent('download');
       await window.getByRole('link', {name:'下载留档 CSV'}).click();
       return readFile(await (await ready).path());
@@ -96,6 +100,25 @@ async function verify() {
     assert.ok(await page.locator('#confirmImport').isDisabled());
     await page.getByRole('button', {name: '关闭'}).click();
     await fillRecheck('12', '2');
+    await page.reload();
+    await detail.getByLabel('复检件数').waitFor();
+    assert.equal(await detail.getByLabel('复检件数').inputValue(), '12');
+    assert.equal(await detail.getByLabel('处置说明').inputValue(), 'Line B verification');
+    const otherTab = await page.context().newPage();
+    await otherTab.goto(url);
+    const otherForm = otherTab.locator('#detail');
+    await otherForm.getByLabel('复检件数').waitFor();
+    assert.equal(await otherForm.getByLabel('复检件数').inputValue(), '');
+    const draftKey = 'lotshift.recheck-drafts.v1';
+    const previousScopeDraft = await page.evaluate(key => sessionStorage.getItem(key), draftKey);
+    assert.ok(previousScopeDraft);
+    await otherTab.evaluate(({key, value}) => sessionStorage.setItem(key, value), {key:draftKey, value:previousScopeDraft});
+    await otherTab.route('**/api/draft-session', route => route.fulfill({json:{scope:'another-station-process'}}));
+    await otherTab.reload();
+    await otherForm.getByLabel('复检件数').waitFor();
+    assert.equal(await otherForm.getByLabel('复检件数').inputValue(), '');
+    assert.equal(await otherTab.evaluate(key => sessionStorage.getItem(key), draftKey), null);
+    await otherTab.close();
     await page.getByLabel('搜索批次或单号').fill('no-such-lot');
     await detail.getByText(/选择一条抽检记录/).waitFor();
     await page.getByLabel('搜索批次或单号').fill('QC-1');
@@ -144,6 +167,7 @@ async function verify() {
     assert.ok(!(await detail.getByLabel('复检件数').isEditable()));
     await detail.getByRole('button', {name: '清除此条草稿'}).click();
     assert.equal(await detail.locator('form').count(), 0);
+    assert.equal(await page.evaluate(key => sessionStorage.getItem(key), draftKey), null);
     const download = page.waitForEvent('download');
     await detail.getByRole('link', {name: '导出批次处置单'}).click();
     const receipt = await download;

@@ -5,6 +5,7 @@ from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from quality import CHINESE_HEADERS, Conflict, Station, restore_backup
@@ -118,6 +119,29 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(page["items"], list(reversed(recent[1:])))
         self.assertEqual(self.db.archives(page["next_before"], "白班")["items"], recent[:1])
 
+
+    def test_archive_date_filter_applies_local_day_boundaries_before_pagination(self):
+        bounds = dict(date_start="2026-12-30T00:00:00+08:00", date_end="2026-12-31T00:00:00+08:00")
+        scans = [
+            ("2026-12-29T15:59:59+00:00", "早班"),
+            ("2026-12-29T16:00:00+00:00", "早班"),
+            *[("2026-12-30T07:00:00+00:00", "早班") for _ in range(20)],
+            ("2026-12-30T15:59:59+00:00", "晚班"),
+            ("2026-12-30T16:00:00+00:00", "早班"),
+        ]
+        saved = []
+        for timestamp, operator in scans:
+            with patch("quality.now", return_value=timestamp):
+                saved.append(self.db.archive_handoff(dict(request_id=str(uuid4()), operator=operator)))
+        page = self.db.archives(0, "早班", **bounds)
+        self.assertEqual(page["items"], list(reversed(saved[2:22])))
+        self.assertEqual(self.db.archives(page["next_before"], "早班", **bounds)["items"], saved[1:2])
+        self.assertEqual(self.db.archives(0, f"#{saved[22]['id']}", **bounds)["items"], saved[22:23])
+        self.assertEqual(self.db.archives(0, f"#{saved[23]['id']}", **bounds)["items"], [])
+        with self.assertRaisesRegex(ValueError, "留档日期范围无效"):
+            self.db.archives(0, date_start=bounds["date_start"])
+        with self.assertRaisesRegex(ValueError, "留档日期范围无效"):
+            self.db.archives(0, date_start=bounds["date_end"], date_end=bounds["date_start"])
 
     def test_inspection_date(self):
         with self.assertRaisesRegex(ValueError, "检验日期"):

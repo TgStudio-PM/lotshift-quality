@@ -24,7 +24,7 @@ async function verify() {
     ]);
     const url = ready.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
     browser = await chromium.launch();
-    const context = await browser.newContext();
+    const context = await browser.newContext({ timezoneId: 'America/New_York' });
     const page = await context.newPage();
     await page.goto(url);
     await page.getByRole('button', {name: '导入抽检', exact: true}).click();
@@ -141,6 +141,24 @@ async function verify() {
     assert.equal(await page.getByRole('link', {name:'下载留档 CSV'}).count(), 0);
     assert.match(await archiveReceipt.innerText(), /已保存交班留档 #1/);
     await archiveFilter.getByLabel('查找留档').fill('#1');
+    await archiveFilter.getByRole('button', {name:'查询留档'}).click();
+    assert.ok((await openArchivedFile(page)).equals(archived));
+    const day = archiveFilter.getByLabel('保存日期');
+    await day.fill('2026-03-08');
+    const narrowed = page.waitForResponse(response => {
+      const request = new URL(response.url());
+      return request.pathname === '/api/handoffs' && request.searchParams.has('date_start');
+    });
+    await archiveFilter.getByRole('button', {name:'查询留档'}).click();
+    const dayQuery = new URL((await narrowed).url()).searchParams;
+    assert.equal(dayQuery.get('date_start'), '2026-03-08T05:00:00.000Z');
+    assert.equal(dayQuery.get('date_end'), '2026-03-09T04:00:00.000Z');
+    const savedDay = await page.evaluate(when => {
+      const local = new Date(when);
+      return [local.getFullYear(), local.getMonth() + 1, local.getDate()]
+        .map(value => String(value).padStart(2, '0')).join('-');
+    }, priorReceipts.items[0].created);
+    await day.fill(savedDay);
     await archiveFilter.getByRole('button', {name:'查询留档'}).click();
     assert.ok((await openArchivedFile(page)).equals(archived));
     assert.equal(archived.toString('utf8').replace(/^\uFEFF/, ''), exportText.replace(/^\uFEFF/, ''));

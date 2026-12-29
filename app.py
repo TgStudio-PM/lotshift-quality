@@ -93,7 +93,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.result({"error": "留档分页位置无效"}, 400)
                 return
             try:
-                self.result(station.archives(int(before), args.get("q", [""])[0]))
+                self.result(station.archives(
+                    int(before), args.get("q", [""])[0],
+                    date_start=args.get("date_start", [""])[0], date_end=args.get("date_end", [""])[0],
+                ))
             except ValueError as error:
                 self.result({"error": str(error)}, 400)
         elif url.path == "/handoff-archive.csv":

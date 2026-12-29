@@ -46,8 +46,28 @@ async function verify() {
     assert.deepEqual(await (await page.request.get(url+'/api/records')).json(), []);
     await page.getByLabel('文件编码').selectOption('gb18030');
     await page.locator('#excerpt').getByText(/QC-1,包装线,B-1/).waitFor();
-    await page.getByRole('button',{name:'确认导入'}).click();
+    const confirmImport = page.getByRole('button',{name:'确认导入'});
+    const attempts = [];
+    const loseFirstImportResponse = async route => {
+      attempts.push(route.request().postData());
+      if (attempts.length === 1) {
+        const committed = await route.fetch();
+        assert.ok(committed.ok());
+        await route.abort();
+      } else {
+        await route.continue();
+      }
+    };
+    await page.route('**/api/import', loseFirstImportResponse);
+    await confirmImport.click();
+    await page.locator('#preview').getByText(/Failed to fetch/i).waitFor();
+    assert.ok(await confirmImport.isEnabled());
+    await confirmImport.click();
     await page.locator('.record').filter({hasText:'包装线'}).waitFor();
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[0], attempts[1]);
+    assert.match(await page.locator('#flash').innerText(), /已有 1 条相同记录/);
+    await page.unroute('**/api/import', loseFirstImportResponse);
     const rows = await (await page.request.get(url+'/api/records')).json();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].line, '包装线');
@@ -241,7 +261,44 @@ async function verify() {
       receiver.kill();
       await closed;
     }
-    console.log('CSV rejected on encoding mismatch, imported as GB18030 and deduplicated on UTF-8 reimport.');
+    const importFixture = (id) => ({
+      name: id + '.csv', mimeType: 'text/csv',
+      buffer: Buffer.from(chineseHeader + id + ',包装线,LOT-' + id + ',中,Lin,8,1,label,2026-12-29\n'),
+    });
+    let releaseResponse, signalCommit;
+    const heldResponse = new Promise(resolve => { releaseResponse = resolve; });
+    const recorded = new Promise(resolve => { signalCommit = resolve; });
+    const delayImport = async route => {
+      const response = await route.fetch();
+      signalCommit(response.ok());
+      await heldResponse;
+      await route.fulfill({response});
+    };
+    await page.route('**/api/import', delayImport);
+    try {
+      await page.getByRole('button', {name:'导入抽检', exact:true}).click();
+      await page.locator('#file').setInputFiles(importFixture('DELAYED'));
+      await page.getByRole('button', {name:'确认导入'}).click();
+      assert.ok(await recorded);
+      assert.ok(await page.locator('#file').isDisabled());
+      await page.getByRole('button', {name:'关闭', exact:true}).click();
+      await page.getByRole('button', {name:'导入抽检', exact:true}).click();
+      await page.locator('#file').setInputFiles(importFixture('NEW-FILE'));
+      await page.locator('#excerpt').getByText(/NEW-FILE/).waitFor();
+      const originalResponse = page.waitForResponse(response =>
+        response.url().endsWith('/api/import') && response.request().method() === 'POST');
+      releaseResponse();
+      await originalResponse;
+      await page.locator('#flash').getByText(/已导入 1 条抽检记录/).waitFor();
+      assert.ok(await page.locator('#dialog').isVisible());
+      assert.ok(await page.getByRole('button', {name:'确认导入'}).isEnabled());
+      assert.match(await page.locator('#excerpt').innerText(), /NEW-FILE/);
+      await page.getByRole('button', {name:'关闭', exact:true}).click();
+    } finally {
+      releaseResponse();
+      await page.unroute('**/api/import', delayImport);
+    }
+    console.log('CSV imported with GB18030, survived a lost response, and kept a new preview when an earlier response arrived.');
   } finally {
     lines.close();
     try { if (browser) await browser.close(); }

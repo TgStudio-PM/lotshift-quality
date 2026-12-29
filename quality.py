@@ -59,8 +59,10 @@ def parse_csv(raw):
     if len(canonical) != len(FIELDS) or set(canonical) != set(FIELDS):
         raise ValueError("表头应包含 " + "、".join(CHINESE_HEADERS) + "（也可使用对应的英文列名）")
     rows = []
+    next_line = reader.line_num + 1
     try:
         for values in reader:
+            start_line, next_line = next_line, reader.line_num + 1
             if not values:
                 continue
             if len(rows) >= 10000:
@@ -79,11 +81,14 @@ def parse_csv(raw):
             n, d = counts(source["sampled"], source["defective"])
             description = source["defect"].strip()
             row.update(sampled=n, defective=d, defect=text(description, "缺陷描述") if d or description else "")
-            rows.append((reader.line_num, row))
+            rows.append((start_line, row))
     except csv.Error as e:
-        raise ValueError(f"CSV 第 {reader.line_num} 行无法解析，请检查引号是否成对、字段是否过长") from e
+        location = f"第 {next_line} 行"
+        if reader.line_num > next_line:
+            location += f"起（读至第 {reader.line_num} 行）"
+        raise ValueError(f"CSV {location}无法解析，请检查引号是否成对、字段是否过长") from e
     except ValueError as e:
-        raise ValueError(f"CSV 第 {reader.line_num} 行：{e}") from e
+        raise ValueError(f"CSV 第 {start_line} 行：{e}") from e
     if not rows:
         raise ValueError("文件中没有抽检记录")
     return rows

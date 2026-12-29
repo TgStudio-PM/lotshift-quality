@@ -73,12 +73,16 @@ class StationHTTPTest(unittest.TestCase):
         with urlopen(self.url + "/api/records") as response:
             before = json.load(response)
         for route in ("/api/preview", "/api/import"):
-            with self.subTest(route=route), self.assertRaises(HTTPError) as failure:
-                self.post(route, {"csv": data})
-            self.assertEqual(failure.exception.code, 400)
-            error = json.load(failure.exception)["error"]
-            self.assertIn("第 3 行", error)
-            self.assertIn("引号", error)
+            for document, location in (
+                (data, "第 3 行无法解析"),
+                (data.replace("\nCSV-BAD", "\n\nCSV-BAD") + "\ncontinuation", "第 4 行起（读至第 5 行）"),
+            ):
+                with self.subTest(route=route, location=location), self.assertRaises(HTTPError) as failure:
+                    self.post(route, {"csv": document})
+                self.assertEqual(failure.exception.code, 400)
+                error = json.load(failure.exception)["error"]
+                self.assertIn(location, error)
+                self.assertIn("引号", error)
         with urlopen(self.url + "/api/records") as response:
             self.assertEqual(json.load(response), before)
 

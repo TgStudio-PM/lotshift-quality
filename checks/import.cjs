@@ -129,6 +129,8 @@ async function verify() {
     await page.getByRole('button', {name: '关闭'}).click();
     await fillRecheck('12', '2');
     await page.reload();
+    await page.getByLabel('记录范围').selectOption('drafts');
+    assert.match(await page.locator('#draftRange').textContent(), /（1）/);
     await detail.getByLabel('复检件数').waitFor();
     assert.equal(await detail.getByLabel('复检件数').inputValue(), '12');
     assert.equal(await detail.getByLabel('处置说明').inputValue(), 'Line B verification');
@@ -147,6 +149,7 @@ async function verify() {
     assert.equal(await otherForm.getByLabel('复检件数').inputValue(), '');
     assert.equal(await otherTab.evaluate(key => sessionStorage.getItem(key), draftKey), null);
     await otherTab.close();
+    await page.getByLabel('记录范围').selectOption('open');
     await page.getByLabel('搜索批次或单号').fill('no-such-lot');
     await detail.getByText(/选择一条抽检记录/).waitFor();
     await page.getByLabel('搜索批次或单号').fill('QC-1');
@@ -188,13 +191,15 @@ async function verify() {
     assert.ok((await page.request.post(url + '/api/action', {data: decision})).ok());
     assert.ok((await page.request.post(url + '/api/action', {data: {...decision, revision: latest.revision + 1,
       sampled: '', defective: '', action: 'close', note: 'Closed by other shift'}})).ok());
-    await page.getByLabel('记录范围').selectOption('all');
+    await page.getByLabel('记录范围').selectOption('drafts');
     await detail.getByText(/该记录已结单。下方内容/).waitFor();
     assert.equal(await page.locator('.record .badge').innerText(), '已结单');
     assert.equal(await detail.getByLabel('复检件数').inputValue(), '5');
     assert.ok(!(await detail.getByLabel('复检件数').isEditable()));
     await detail.getByRole('button', {name: '清除此条草稿'}).click();
+    await page.getByText('当前标签页暂无复检草稿。', {exact:true}).waitFor();
     assert.equal(await detail.locator('form').count(), 0);
+    await page.getByLabel('记录范围').selectOption('all');
     assert.equal(await page.evaluate(key => sessionStorage.getItem(key), draftKey), null);
     const download = page.waitForEvent('download');
     await detail.getByRole('link', {name: '导出批次处置单'}).click();

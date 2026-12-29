@@ -365,7 +365,15 @@ async function draw(knownDetail) {
   $("detail").firstElementChild.append(form);
 }
 let archiveRequest = 0;
-let archiveQuery = "";
+let archiveQuery = {};
+function archiveDayBounds(day) {
+  if (!day) return {};
+  const start = new Date(day + "T00:00:00");
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  end.setHours(0, 0, 0, 0);
+  return { date_start: start.toISOString(), date_end: end.toISOString() };
+}
 const archiveStorageKey = "lotshift.pending-handoff.v1";
 let pendingArchive;
 let savingArchive = false;
@@ -413,7 +421,7 @@ async function loadArchives(before = 0) {
   const request = ++archiveRequest;
   const status = $("archiveStatus");
   try {
-    const query = new URLSearchParams({before: String(before), q: archiveQuery});
+    const query = new URLSearchParams({before: String(before), ...archiveQuery});
     const {items, next_before} = await api("/api/handoffs?" + query);
     if (request !== archiveRequest) return;
     const entries = items.map((item) => {
@@ -433,7 +441,8 @@ async function loadArchives(before = 0) {
     $("latestArchives").hidden = before === 0;
     $("olderArchives").hidden = next_before === null;
     $("olderArchives").onclick = () => loadArchives(next_before);
-    if (!entries.length) status.textContent = archiveQuery ? "没有符合条件的交班留档。" : "本工位暂无交班留档。";
+    if (!entries.length) status.textContent = archiveQuery.q || archiveQuery.date_start
+      ? "没有符合条件的交班留档。" : "本工位暂无交班留档。";
     else status.textContent = "";
   } catch (error) {
     if (request === archiveRequest) status.textContent = error.message;
@@ -451,7 +460,12 @@ $("toggleArchive").onclick = () => {
 $("latestArchives").onclick = () => loadArchives();
 $("archiveSearch").onsubmit = (event) => {
   event.preventDefault();
-  archiveQuery = $("archiveQuery").value.trim();
+  try {
+    archiveQuery = { q: $("archiveQuery").value.trim(), ...archiveDayBounds($("archiveDate").value) };
+  } catch {
+    $("archiveStatus").textContent = "请选择有效的保存日期。";
+    return;
+  }
   $("archiveItems").replaceChildren();
   $("latestArchives").hidden = true;
   $("olderArchives").hidden = true;
@@ -472,7 +486,8 @@ async function saveArchive(request) {
     rememberArchive(undefined);
     await loadArchives();
     receipt.textContent = "已保存交班留档 #" + item.id + "，共 " + item.record_count + " 条未结记录。";
-    if (archiveQuery) receipt.append(" ", archiveDownload(item.id, "下载本次留档"));
+    if (archiveQuery.q || archiveQuery.date_start)
+      receipt.append(" ", archiveDownload(item.id, "下载本次留档"));
   } catch (error) {
     if (error.status === 400 || error.status === 409) {
       rememberArchive(undefined);

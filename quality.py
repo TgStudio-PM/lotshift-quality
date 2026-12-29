@@ -289,7 +289,22 @@ class Station:
                 VALUES(?,?,?,?,?,?)""", (request_id, line, created, operator, count, content))
             return dict(id=cur.lastrowid, line=line, created=created, operator=operator, record_count=count)
 
-    def archives(self, before, query=""):
+    def archives(self, before, query="", *, date_start="", date_end=""):
+        if date_start or date_end:
+            try:
+                boundaries = [
+                    datetime.fromisoformat(value.removesuffix("Z") + "+00:00"
+                                           if value.endswith("Z") else value)
+                    for value in (date_start, date_end)
+                ]
+                if any(value.utcoffset() is None or value.microsecond for value in boundaries):
+                    raise ValueError
+                start, end = [value.astimezone(timezone.utc) for value in boundaries]
+                if start >= end:
+                    raise ValueError
+                date_start, date_end = (value.isoformat(timespec="seconds") for value in (start, end))
+            except (ValueError, OverflowError) as error:
+                raise ValueError("留档日期范围无效") from error
         query = query.strip()
         if query:
             query = text(query, "查询内容", 80)
@@ -299,6 +314,7 @@ class Station:
             rows = db.execute("""
                 SELECT id,line,created,operator,record_count FROM handoff_archives
                 WHERE (:before=0 OR id<:before)
+                  AND (:date_start='' OR (created>=:date_start AND created<:date_end))
                   AND (:query='' OR id=:identifier OR (
                       :exact=0 AND (
                         instr(lower(CASE WHEN line='' THEN '全部产线' ELSE line END),lower(:query))>0
@@ -307,7 +323,7 @@ class Station:
                   ))
                 ORDER BY id DESC LIMIT 21
             """, dict(before=before, query=query, identifier=identifier,
-                      exact=int(query.startswith("#")))).fetchall()
+                      exact=int(query.startswith("#")), date_start=date_start, date_end=date_end)).fetchall()
         visible = [dict(row) for row in rows[:20]]
         cursor = visible[-1]["id"] if len(rows) > 20 else None
         return dict(items=visible, next_before=cursor)

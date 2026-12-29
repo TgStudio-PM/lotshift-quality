@@ -102,6 +102,23 @@ class QualityTest(unittest.TestCase):
         older = self.db.archives(current["next_before"])
         self.assertEqual(older, dict(items=records[:1], next_before=None))
 
+    def test_find_archives_by_exact_id_line_or_operator_before_pagination(self):
+        self.inspect(A+B)
+        old = self.db.archive_handoff(dict(request_id=str(uuid4()), operator="Lin%夜班", line="L2"))
+        recent = [
+            self.db.archive_handoff(dict(request_id=str(uuid4()), operator="白班", line="L1"))
+            for _ in range(21)
+        ]
+        self.assertNotIn(old, self.db.archives(0)["items"])
+        self.assertEqual(self.db.archives(0, "#" + str(old["id"]))["items"], [old])
+        self.assertEqual(self.db.archives(0, "lin%")["items"], [old])
+        self.assertEqual(self.db.archives(0, "_")["items"], [])
+        self.assertEqual(self.db.archives(0, "l2")["items"], [old])
+        page = self.db.archives(0, "白班")
+        self.assertEqual(page["items"], list(reversed(recent[1:])))
+        self.assertEqual(self.db.archives(page["next_before"], "白班")["items"], recent[:1])
+
+
     def test_inspection_date(self):
         with self.assertRaisesRegex(ValueError, "检验日期"):
             self.inspect(A.replace("2026-12-10", "2026-02-30"))

@@ -91,6 +91,14 @@ async function verify() {
       return readFile(await (await ready).path());
     };
     const archived = await openArchivedFile(page);
+    const archiveFilter = page.getByRole('search', {name:'查找交班留档'});
+    await archiveFilter.getByLabel('查找留档').fill('未登记交班人');
+    await archiveFilter.getByRole('button', {name:'查询留档'}).click();
+    await page.getByText('没有符合条件的交班留档。', {exact:true}).waitFor();
+    assert.equal(await page.getByRole('link', {name:'下载留档 CSV'}).count(), 0);
+    await archiveFilter.getByLabel('查找留档').fill('#1');
+    await archiveFilter.getByRole('button', {name:'查询留档'}).click();
+    assert.ok((await openArchivedFile(page)).equals(archived));
     assert.equal(archived.toString('utf8').replace(/^\uFEFF/, ''), exportText.replace(/^\uFEFF/, ''));
     await page.getByLabel('产线', {exact:true}).selectOption('');
     await page.getByRole('button', {name:'导入抽检',exact:true}).click();

@@ -289,10 +289,25 @@ class Station:
                 VALUES(?,?,?,?,?,?)""", (request_id, line, created, operator, count, content))
             return dict(id=cur.lastrowid, line=line, created=created, operator=operator, record_count=count)
 
-    def archives(self, before):
+    def archives(self, before, query=""):
+        query = query.strip()
+        if query:
+            query = text(query, "查询内容", 80)
+        digits = query.removeprefix("#")
+        identifier = int(digits) if digits.isascii() and digits.isdecimal() and len(digits) <= 15 else None
         with self.db() as db:
-            rows = db.execute("""SELECT id,line,created,operator,record_count FROM handoff_archives
-                WHERE (?=0 OR id<?) ORDER BY id DESC LIMIT 21""", (before, before)).fetchall()
+            rows = db.execute("""
+                SELECT id,line,created,operator,record_count FROM handoff_archives
+                WHERE (:before=0 OR id<:before)
+                  AND (:query='' OR id=:identifier OR (
+                      :exact=0 AND (
+                        instr(lower(CASE WHEN line='' THEN '全部产线' ELSE line END),lower(:query))>0
+                        OR instr(lower(operator),lower(:query))>0
+                      )
+                  ))
+                ORDER BY id DESC LIMIT 21
+            """, dict(before=before, query=query, identifier=identifier,
+                      exact=int(query.startswith("#")))).fetchall()
         visible = [dict(row) for row in rows[:20]]
         cursor = visible[-1]["id"] if len(rows) > 20 else None
         return dict(items=visible, next_before=cursor)

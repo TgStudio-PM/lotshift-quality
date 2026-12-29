@@ -369,6 +369,7 @@ dialog::backdrop {
   flex-wrap: wrap;
   align-items: end;
   gap: 12px;
+  margin-bottom: 12px;
 }
 .archive-form p {
   margin: 0;

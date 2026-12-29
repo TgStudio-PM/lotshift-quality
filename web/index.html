@@ -74,6 +74,11 @@
           <label>交班人<input name="operator" required maxlength="80" /></label>
           <button class="primary" type="submit">保存交班清单</button>
         </form>
+        <p id="archiveReceipt" role="status"></p>
+        <div id="pendingArchive" hidden>
+          <p id="archivePendingText"></p>
+          <button id="retryArchive" type="button">重试上次留档</button>
+        </div>
         <form id="archiveSearch" class="archive-form" role="search" aria-label="查找交班留档">
           <label>查找留档<input id="archiveQuery" type="search" maxlength="80" placeholder="编号、产线或交班人" /></label>
           <button type="submit">查询留档</button>

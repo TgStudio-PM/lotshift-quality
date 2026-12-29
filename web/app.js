@@ -40,7 +40,11 @@ async function api(path, data) {
         },
   );
   const result = await res.json();
-  if (!res.ok) throw Error(result.error || "读取失败，请刷新");
+  if (!res.ok) {
+    const error = Error(result.error || "读取失败，请刷新");
+    error.status = res.status;
+    throw error;
+  }
   return result;
 }
 function notice(message) {
@@ -50,6 +54,7 @@ async function restoreDrafts() {
   try {
     const { scope } = await api("/api/draft-session");
     if (typeof scope !== "string" || !scope) return;
+    draftScope = scope;
     const saved = JSON.parse(sessionStorage.getItem(draftStorageKey));
     if (saved?.scope === scope && Array.isArray(saved.entries)) {
       for (const entry of saved.entries) {
@@ -63,7 +68,6 @@ async function restoreDrafts() {
     } else if (saved !== null) {
       sessionStorage.removeItem(draftStorageKey);
     }
-    draftScope = scope;
     canPersistDrafts = true;
   } catch {
     // A browser without session storage still supports memory-only drafts.
@@ -362,7 +366,41 @@ async function draw(knownDetail) {
 }
 let archiveRequest = 0;
 let archiveQuery = "";
+const archiveStorageKey = "lotshift.pending-handoff.v1";
 let pendingArchive;
+let savingArchive = false;
+const archiveReady = draftsReady.then(() => {
+  if (!draftScope) return;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(archiveStorageKey));
+    const request = saved?.request;
+    if (saved?.scope === draftScope && typeof request?.request_id === "string" &&
+        typeof request.operator === "string" && typeof request.line === "string") {
+      pendingArchive = request;
+      showPendingArchive();
+    } else if (saved !== null) sessionStorage.removeItem(archiveStorageKey);
+  } catch {
+    // Without session storage the retry stays available until the page closes.
+  }
+});
+function rememberArchive(request) {
+  pendingArchive = request;
+  if (!draftScope) return false;
+  try {
+    if (request) {
+      sessionStorage.setItem(archiveStorageKey, JSON.stringify({ scope: draftScope, request }));
+    } else sessionStorage.removeItem(archiveStorageKey);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function showPendingArchive() {
+  $("pendingArchive").hidden = !pendingArchive || savingArchive;
+  $("archivePendingText").textContent = pendingArchive
+    ? "上次保存结果尚未确认 · " + (pendingArchive.line || "全部产线") + " · " + pendingArchive.operator
+    : "";
+}
 function archiveDownload(identifier, label) {
   const link = document.createElement("a");
   link.className = "btn";
@@ -420,30 +458,45 @@ $("archiveSearch").onsubmit = (event) => {
   $("archiveStatus").textContent = "正在查找留档…";
   loadArchives();
 };
+async function saveArchive(request) {
+  if (!request || savingArchive) return;
+  savingArchive = true;
+  const receipt = $("archiveReceipt");
+  const button = $("archiveForm").querySelector("button");
+  button.disabled = true;
+  const stored = rememberArchive(request);
+  showPendingArchive();
+  receipt.textContent = "正在保存交班留档…";
+  try {
+    const item = await api("/api/handoffs", request);
+    rememberArchive(undefined);
+    await loadArchives();
+    receipt.textContent = "已保存交班留档 #" + item.id + "，共 " + item.record_count + " 条未结记录。";
+    if (archiveQuery) receipt.append(" ", archiveDownload(item.id, "下载本次留档"));
+  } catch (error) {
+    if (error.status === 400 || error.status === 409) {
+      rememberArchive(undefined);
+      receipt.textContent = error.message;
+    } else {
+      receipt.textContent = "暂未收到保存结果，可重试上次留档。" +
+        (stored ? "" : "当前浏览器无法暂存，请在刷新前重试。");
+    }
+  } finally {
+    savingArchive = false;
+    button.disabled = false;
+    showPendingArchive();
+  }
+}
 $("archiveForm").onsubmit = async (event) => {
   event.preventDefault();
-  const status = $("archiveStatus");
-  const form = $("archiveForm");
-  const submit = form.querySelector("button");
-  if (submit.disabled) return;
-  const operator = form.elements.operator.value.trim();
+  const operator = $("archiveForm").elements.operator.value.trim();
   const line = $("line").value;
-  if (!pendingArchive || pendingArchive.operator !== operator || pendingArchive.line !== line) {
-    pendingArchive = {operator, line, request_id: crypto.randomUUID()};
-  }
-  submit.disabled = true;
-  try {
-    const item = await api("/api/handoffs", pendingArchive);
-    pendingArchive = undefined;
-    await loadArchives();
-    status.textContent = "已保存交班留档 #" + item.id + "，共 " + item.record_count + " 条未结记录。";
-    if (archiveQuery) status.append(" ", archiveDownload(item.id, "下载本次留档"));
-  } catch (error) {
-    status.textContent = error.message;
-  } finally {
-    submit.disabled = false;
-  }
+  await archiveReady;
+  const previous = pendingArchive;
+  return saveArchive(previous?.operator === operator && previous.line === line
+    ? previous : { operator, line, request_id: crypto.randomUUID() });
 };
+$("retryArchive").onclick = () => saveArchive(pendingArchive);
 
 function setImportInputs(disabled) {
   for (const id of ["file", "encoding", "sample"]) $(id).disabled = disabled;

@@ -48,6 +48,34 @@ class StationHTTPTest(unittest.TestCase):
             self.assertIn("attachment", response.headers["Content-Disposition"])
             self.assertIn("已复检", response.read().decode("utf-8-sig"))
 
+    def test_preview_lists_row_errors_together_without_partial_import(self):
+        header = "record_id,line,lot,shift,inspector,sampled,defective,defect,inspected_on\n"
+        seed = "ERR-EXISTING,L1,B1,day,Lin,8,0,,2026-12-20\n"
+        self.post("/api/import", {"csv": header + seed})
+        data = (header + seed.replace(",B1,", ",OTHER,") +
+                "ERR-QTY,L1,B2,day,Lin,0,1,label,2026-12-20\n" +
+                "ERR-DAY,L1,B3,day,Lin,8,1,label,2026-02-30\n" +
+                "ERR-GOOD,L1,B4,day,Lin,8,1,label,2026-12-20\n")
+        with urlopen(self.url + "/api/records") as response:
+            before = json.load(response)
+        for endpoint in ("/api/preview", "/api/import"):
+            with self.subTest(endpoint=endpoint), self.assertRaises(HTTPError) as failure:
+                self.post(endpoint, {"csv": data})
+            self.assertEqual(failure.exception.code, 400)
+            errors = json.load(failure.exception)
+            self.assertEqual(errors["error_count"], 3)
+            self.assertIn("第 2 行：记录号 ERR-EXISTING", errors["row_errors"][0])
+            self.assertIn("第 3 行：抽检数", errors["row_errors"][1])
+            self.assertIn("第 4 行：检验日期", errors["row_errors"][2])
+            with urlopen(self.url + "/api/records") as response:
+                self.assertEqual(json.load(response), before)
+        with self.assertRaises(HTTPError) as many:
+            self.post("/api/preview", {"csv": header + ("过短\n" * 23)})
+        excess = json.load(many.exception)
+        self.assertEqual(excess["error_count"], 23)
+        self.assertEqual(len(excess["row_errors"]), 20)
+        self.assertIn("第 21 行", excess["row_errors"][-1])
+
     def test_invalid_csv_returns_actionable_error(self):
         with self.assertRaises(HTTPError) as failure:
             self.post("/api/import", {"csv": "unrelated"})

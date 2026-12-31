@@ -414,3 +414,7 @@ dialog::backdrop {
 #archiveCompareResults li {
   white-space: pre-wrap;
 }
+
+#previewErrors {
+  overflow-wrap: anywhere;
+}

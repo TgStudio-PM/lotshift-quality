@@ -167,9 +167,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.result({"error": "未找到操作"}, 404)
         except Conflict as e:
-            self.result({"error":str(e)}, 409)
+            self.result({"error":str(e), **getattr(e, "import_details", {})}, 409)
         except (ValueError, TypeError) as e:
-            self.result({"error":str(e)}, 400)
+            self.result({"error":str(e), **getattr(e, "import_details", {})}, 400)
 
 
 def serve(db_path, port):

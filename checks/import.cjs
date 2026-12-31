@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { mkdtemp, rm, readFile } = require('node:fs/promises');
 const { once } = require('node:events');
@@ -370,6 +371,25 @@ async function verify() {
     const older = compared.getByRole('link', {name:'下载较早留档 #1',exact:true});
     const oldResponse = await page.request.get(new URL(await older.getAttribute('href'),url).href);
     assert.ok((await oldResponse.body()).equals(archived));
+    const comparisonDownload = page.waitForEvent('download');
+    await compared.getByRole('link', {name:'下载留档对照报告',exact:true}).click();
+    const downloadedReport = await comparisonDownload;
+    const digest = createHash('sha256').update(archived).digest('hex');
+    assert.match(downloadedReport.suggestedFilename(), /交班留档对照-1-2\.html$/);
+    const reportFile = path.join(dir, 'comparison.html');
+    await downloadedReport.saveAs(reportFile);
+    const offlineContext = await browser.newContext({offline:true, viewport:{width:390,height:844}});
+    try {
+      const reader = await offlineContext.newPage();
+      await reader.goto(pathToFileURL(reportFile).href);
+      await reader.getByRole('heading', {name:'交班留档对照 #1 与 #2',exact:true}).waitFor();
+      await reader.getByText(digest,{exact:true}).waitFor();
+      await reader.getByRole('cell', {name:'QC-1',exact:true}).waitFor();
+      await reader.getByRole('cell', {name:'DELAYED',exact:true}).waitFor();
+      assert.ok(await reader.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    } finally {
+      await offlineContext.close();
+    }
     await page.getByRole('button', {name:'清空所选留档'}).click();
     assert.ok(await page.getByRole('button', {name:'对照所选留档'}).isDisabled());
     assert.equal(await compared.locator('details').count(), 0);

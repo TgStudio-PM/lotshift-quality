@@ -489,6 +489,13 @@ function drawComparison(result) {
   for (const [entry, title] of [[result.earlier, "较早留档"], [result.later, "较晚留档"]]) {
     sources.append(archiveDownload(entry.id, "下载" + title + " #" + entry.id));
   }
+  const report = document.createElement("a");
+  report.className = "btn";
+  const args = new URLSearchParams({ first: result.earlier.id, second: result.later.id });
+  report.href = "/handoff-comparison.html?" + args;
+  report.textContent = "下载留档对照报告";
+  report.download = "";
+  sources.append(report);
   container.replaceChildren(scope, sources);
   appendComparisonGroup(container, "只在较早留档", result.earlier_only);
   appendComparisonGroup(container, "只在较晚留档", result.later_only);

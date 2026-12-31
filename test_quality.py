@@ -91,6 +91,39 @@ class QualityTest(unittest.TestCase):
         restore_backup(backup, restored)
         self.assertEqual(Station(restored).archived_csv(archived["id"]), expected)
 
+    def test_compare_same_scope_archives_after_new_rechecks_and_signoff(self):
+        b = B.replace(",L2,", ",L1,").replace("14,0,,", "14,1,划伤,")
+        keep = A.replace("A,", "UNCHANGED,", 1)
+        special = A.replace("A,", "=A,", 1)
+        self.inspect(A + b + keep + special)
+        earlier = self.db.archive_handoff(dict(request_id=str(uuid4()), operator="早班", line="L1"))
+        old_csv = self.db.archived_csv(earlier["id"])
+        self.act("recheck", 0, 8, 1)
+        self.db.act("B", dict(action="recheck", revision=0, sampled=8, defective=0, operator="复检员", note="通过"))
+        self.db.act("B", dict(action="close", revision=1, sampled="", defective="", operator="签收人", note="确认"))
+        self.inspect(A.replace("A,", "NEW,", 1))
+        later = self.db.archive_handoff(dict(request_id=str(uuid4()), operator="晚班", line="L1"))
+        result = self.db.compare_archives(later["id"], earlier["id"])
+        self.assertEqual(result["earlier"], earlier)
+        self.assertEqual(result["later"], later)
+        self.assertEqual([item["record_id"] for item in result["earlier_only"]], ["B"])
+        self.assertEqual([item["record_id"] for item in result["later_only"]], ["NEW"])
+        self.assertEqual([item["record_id"] for item in result["changed"]], ["A"])
+        fields = {entry["column"]: (entry["before"], entry["after"]) for entry in result["changed"][0]["fields"]}
+        self.assertEqual(fields["状态"], ("待复检", "复检未过"))
+        self.assertEqual(fields["最近复检不良数"], ("", "1"))
+        self.assertEqual(result["unchanged"], 1)
+        self.assertEqual([item["record_id"] for item in result["earlier_ambiguous"]], ["'=A"])
+        self.assertEqual([item["record_id"] for item in result["later_ambiguous"]], ["'=A"])
+        self.assertEqual(self.db.archived_csv(earlier["id"]), old_csv)
+        other = self.db.archive_handoff(dict(request_id=str(uuid4()), operator="全部产线"))
+        with self.assertRaisesRegex(ValueError, "相同产线范围"):
+            self.db.compare_archives(earlier["id"], other["id"])
+        with self.assertRaisesRegex(ValueError, "两份不同"):
+            self.db.compare_archives(earlier["id"], earlier["id"])
+        with self.assertRaises(LookupError):
+            self.db.compare_archives(earlier["id"], 99_999)
+
     def test_handoff_archive_pages_are_reachable_after_new_insert(self):
         self.inspect()
         records = [

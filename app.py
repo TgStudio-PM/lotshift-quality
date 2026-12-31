@@ -99,6 +99,17 @@ class Handler(BaseHTTPRequestHandler):
                 ))
             except ValueError as error:
                 self.result({"error": str(error)}, 400)
+        elif url.path == "/api/handoff-comparison":
+            ids = [args.get(key, [""])[0] for key in ("first", "second")]
+            if any(not value.isascii() or not value.isdecimal() or len(value) > 15 for value in ids):
+                self.result({"error": "请选择两份有效的交班留档"}, 400)
+                return
+            try:
+                self.result(station.compare_archives(int(ids[0]), int(ids[1])))
+            except LookupError as error:
+                self.result({"error": str(error)}, 404)
+            except ValueError as error:
+                self.result({"error": str(error)}, 400)
         elif url.path == "/handoff-archive.csv":
             identifier = args.get("id", [""])[0]
             content = None

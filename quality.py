@@ -20,6 +20,39 @@ class Conflict(ValueError):
     pass
 
 
+def _archive_records(archive):
+    rows = {}
+    ambiguous = []
+    try:
+        stream = io.StringIO(archive["content"].removeprefix("\ufeff"), newline="")
+        reader = csv.reader(stream, strict=True)
+        columns = next(reader, [])
+        if len(set(columns)) != len(columns) or not {"产线", "批次", "记录号", "状态"} <= set(columns):
+            raise ValueError("表头缺失或重复")
+        for cells in reader:
+            if len(cells) != len(columns):
+                raise ValueError(f"第 {reader.line_num} 行列数不符")
+            record = dict(zip(columns, cells))
+            key = record["记录号"]
+            if not key or key in rows:
+                raise ValueError("记录号缺失或重复")
+            # CSV prefixes a quote to formula-like values. A literal leading quote
+            # can produce the same display text, so these IDs cannot be paired safely.
+            if key.startswith("'") and key[1:].lstrip().startswith(("=", "+", "-", "@")):
+                ambiguous.append(record)
+            else:
+                rows[key] = record
+        if len(rows) + len(ambiguous) != archive["record_count"]:
+            raise ValueError("记录数与留档不一致")
+        return columns, rows, ambiguous
+    except (ValueError, csv.Error) as error:
+        raise ValueError(f"留档 #{archive['id']} 无法对照：{error}") from error
+
+
+def _archive_item(record):
+    return dict(record_id=record["记录号"], line=record["产线"], lot=record["批次"], state=record["状态"])
+
+
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -327,6 +360,49 @@ class Station:
         visible = [dict(row) for row in rows[:20]]
         cursor = visible[-1]["id"] if len(rows) > 20 else None
         return dict(items=visible, next_before=cursor)
+
+    def compare_archives(self, first_id, second_id):
+        if first_id == second_id:
+            raise ValueError("请选择两份不同的交班留档")
+        with self.db() as db:
+            archives = db.execute(
+                "SELECT id,line,created,operator,record_count,content "
+                "FROM handoff_archives WHERE id IN (?,?) ORDER BY id", (first_id, second_id)
+            ).fetchall()
+        if len(archives) != 2:
+            raise LookupError("找不到其中一份交班留档")
+        earlier, later = archives
+        if earlier["line"] != later["line"]:
+            raise ValueError("请对照相同产线范围的交班留档")
+        before_columns, before, before_ambiguous = _archive_records(earlier)
+        after_columns, after, after_ambiguous = _archive_records(later)
+        if set(before_columns) != set(after_columns):
+            raise ValueError("两份留档的列不同，请分别下载原 CSV 核对")
+        changed = []
+        unchanged = 0
+        for key, old in before.items():
+            if key not in after:
+                continue
+            new = after[key]
+            fields = [
+                dict(column=column, before=old[column], after=new[column])
+                for column in before_columns if old[column] != new[column]
+            ]
+            if fields:
+                changed.append({**_archive_item(new), "fields": fields})
+            else:
+                unchanged += 1
+        metadata = [dict(item) for item in archives]
+        for entry in metadata:
+            del entry["content"]
+        return dict(
+            earlier=metadata[0], later=metadata[1],
+            earlier_only=[_archive_item(v) for k, v in before.items() if k not in after],
+            later_only=[_archive_item(v) for k, v in after.items() if k not in before],
+            changed=changed, unchanged=unchanged,
+            earlier_ambiguous=list(map(_archive_item, before_ambiguous)),
+            later_ambiguous=list(map(_archive_item, after_ambiguous)),
+        )
 
     def archived_csv(self, archive_id):
         with self.db() as db:

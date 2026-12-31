@@ -90,6 +90,15 @@
           <button id="latestArchives" type="button" hidden>查看最新留档</button>
           <button id="olderArchives" type="button" hidden>查看较早留档</button>
         </div>
+        <section id="archiveComparison" aria-labelledby="archiveComparisonTitle">
+          <h3 id="archiveComparisonTitle">对照两份交班留档</h3>
+          <div class="actions">
+            <button id="compareArchives" type="button" disabled>对照所选留档</button>
+            <button id="clearArchiveComparison" type="button" disabled>清空所选留档</button>
+          </div>
+          <p id="archiveCompareStatus" role="status">请选择同一产线范围的两份留档。</p>
+          <div id="archiveCompareResults"></div>
+        </section>
       </section>
       <details class="backup">
         <summary>工位备份</summary>

@@ -345,6 +345,34 @@ async function verify() {
       releaseResponse();
       await page.unroute('**/api/import', delayImport);
     }
+    await page.getByLabel('产线', {exact:true}).selectOption('包装线');
+    if (await page.locator('#handoffArchive').isHidden())
+      await page.getByRole('button', {name:'交班留档',exact:true}).click();
+    await page.getByLabel('交班人', {exact:true}).fill('晚班交班人');
+    await page.getByRole('button', {name:'保存交班清单'}).click();
+    await page.locator('#archiveReceipt').getByText(/已保存交班留档 #2/).waitFor();
+    const searchArchive = async (id) => {
+      const form = page.getByRole('search', {name:'查找交班留档'});
+      await form.getByLabel('查找留档').fill('#' + id);
+      await form.getByLabel('保存日期').fill('');
+      await form.getByRole('button', {name:'查询留档'}).click();
+      return page.getByRole('checkbox', {name:'选为对照 #' + id,exact:true});
+    };
+    await (await searchArchive(1)).check();
+    await (await searchArchive(2)).check();
+    await page.getByRole('button', {name:'对照所选留档'}).click();
+    await page.locator('#archiveCompareStatus').getByText('已对照 #1 与 #2。',{exact:true}).waitFor();
+    const compared = page.locator('#archiveCompareResults');
+    await compared.getByText('只在较早留档（1）',{exact:true}).click();
+    await compared.getByText(/QC-1 · 包装线 · B-1/).waitFor();
+    await compared.getByText(/只在较晚留档（/).click();
+    await compared.getByText(/DELAYED · 包装线 · LOT-DELAYED/).waitFor();
+    const older = compared.getByRole('link', {name:'下载较早留档 #1',exact:true});
+    const oldResponse = await page.request.get(new URL(await older.getAttribute('href'),url).href);
+    assert.ok((await oldResponse.body()).equals(archived));
+    await page.getByRole('button', {name:'清空所选留档'}).click();
+    assert.ok(await page.getByRole('button', {name:'对照所选留档'}).isDisabled());
+    assert.equal(await compared.locator('details').count(), 0);
     console.log('CSV imported with GB18030, survived a lost response, and kept a new preview when an earlier response arrived.');
   } finally {
     lines.close();

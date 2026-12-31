@@ -377,6 +377,8 @@ function archiveDayBounds(day) {
 const archiveStorageKey = "lotshift.pending-handoff.v1";
 let pendingArchive;
 let savingArchive = false;
+const chosenArchives = new Set();
+let comparisonRequest = 0;
 const archiveReady = draftsReady.then(() => {
   if (!draftScope) return;
   try {
@@ -417,6 +419,109 @@ function archiveDownload(identifier, label) {
   link.download = "";
   return link;
 }
+function updateComparisonControls() {
+  $("compareArchives").disabled = chosenArchives.size !== 2;
+  $("clearArchiveComparison").disabled = !chosenArchives.size;
+  for (const input of $("archiveItems").querySelectorAll('input[type="checkbox"]')) {
+    input.checked = chosenArchives.has(Number(input.value));
+    input.disabled = !input.checked && chosenArchives.size === 2;
+  }
+}
+function resetComparison() {
+  ++comparisonRequest;
+  $("archiveCompareResults").replaceChildren();
+  $("archiveCompareStatus").textContent = chosenArchives.size
+    ? "已选 " + [...chosenArchives].map(id => "#" + id).join("、")
+    : "请选择同一产线范围的两份留档。";
+  updateComparisonControls();
+}
+function comparisonControl(item) {
+  const label = document.createElement("label");
+  label.className = "archive-choice";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.value = item.id;
+  input.onchange = () => {
+    if (input.checked) chosenArchives.add(item.id);
+    else chosenArchives.delete(item.id);
+    resetComparison();
+  };
+  label.append(input, "选为对照 #" + item.id);
+  return label;
+}
+function appendComparisonGroup(container, title, records) {
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = title + "（" + records.length + "）";
+  details.append(summary);
+  if (records.length) {
+    const list = document.createElement("ul");
+    for (const record of records) {
+      const entry = document.createElement("li");
+      const name = document.createElement("strong");
+      name.textContent = [record.record_id, record.line, record.lot, record.state].join(" · ");
+      entry.append(name);
+      if (record.fields) {
+        const fields = document.createElement("ul");
+        for (const field of record.fields) {
+          const row = document.createElement("li");
+          row.textContent = field.column + "　" + (field.before || "（空）") + " → " + (field.after || "（空）");
+          fields.append(row);
+        }
+        entry.append(fields);
+      }
+      list.append(entry);
+    }
+    details.append(list);
+  } else {
+    const empty = document.createElement("p");
+    empty.textContent = "没有这类记录。";
+    details.append(empty);
+  }
+  container.append(details);
+}
+function drawComparison(result) {
+  const container = $("archiveCompareResults");
+  const sources = document.createElement("div");
+  sources.className = "actions";
+  const scope = document.createElement("p");
+  scope.textContent = "产线范围　" + (result.earlier.line || "全部产线") + " · 未变化 " + result.unchanged + " 条";
+  for (const [entry, title] of [[result.earlier, "较早留档"], [result.later, "较晚留档"]]) {
+    sources.append(archiveDownload(entry.id, "下载" + title + " #" + entry.id));
+  }
+  container.replaceChildren(scope, sources);
+  appendComparisonGroup(container, "只在较早留档", result.earlier_only);
+  appendComparisonGroup(container, "只在较晚留档", result.later_only);
+  appendComparisonGroup(container, "字段有变化", result.changed);
+  if (result.earlier_ambiguous.length || result.later_ambiguous.length) {
+    const note = document.createElement("p");
+    note.textContent = "部分记录号含 CSV 防公式前缀。请在原表核对，系统不自动配对。";
+    container.append(note);
+    appendComparisonGroup(container, "较早留档待核对记录号", result.earlier_ambiguous);
+    appendComparisonGroup(container, "较晚留档待核对记录号", result.later_ambiguous);
+  }
+}
+$("clearArchiveComparison").onclick = () => {
+  chosenArchives.clear();
+  resetComparison();
+};
+$("compareArchives").onclick = async () => {
+  if (chosenArchives.size !== 2) return;
+  const request = ++comparisonRequest;
+  const [first, second] = chosenArchives;
+  $("archiveCompareStatus").textContent = "正在读取所选两份留档…";
+  $("archiveCompareResults").replaceChildren();
+  try {
+    const args = new URLSearchParams({ first, second });
+    const result = await api("/api/handoff-comparison?" + args);
+    if (request !== comparisonRequest) return;
+    drawComparison(result);
+    $("archiveCompareStatus").textContent =
+      "已对照 #" + result.earlier.id + " 与 #" + result.later.id + "。";
+  } catch (error) {
+    if (request === comparisonRequest) $("archiveCompareStatus").textContent = error.message;
+  }
+};
 async function loadArchives(before = 0) {
   const request = ++archiveRequest;
   const status = $("archiveStatus");
@@ -434,10 +539,11 @@ async function loadArchives(before = 0) {
         item.operator,
         item.record_count + " 条未结记录",
       ].join(" · ");
-      row.append(label, archiveDownload(item.id, "下载留档 CSV"));
+      row.append(label, archiveDownload(item.id, "下载留档 CSV"), comparisonControl(item));
       return row;
     });
     $("archiveItems").replaceChildren(...entries);
+    updateComparisonControls();
     $("latestArchives").hidden = before === 0;
     $("olderArchives").hidden = next_before === null;
     $("olderArchives").onclick = () => loadArchives(next_before);

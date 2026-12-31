@@ -395,3 +395,22 @@ dialog::backdrop {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+.archive-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#archiveComparison {
+  margin-top: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#archiveCompareResults details {
+  margin-top: 0.5rem;
+  overflow-wrap: anywhere;
+}
+#archiveCompareResults li {
+  white-space: pre-wrap;
+}

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+from archive_comparison_report import comparison_report
 from quality import CHINESE_HEADERS, Conflict, Station, restore_backup
 
 HEADER = "record_id,line,lot,shift,inspector,sampled,defective,defect,inspected_on\n"
@@ -102,8 +103,8 @@ class QualityTest(unittest.TestCase):
         self.db.act("B", dict(action="recheck", revision=0, sampled=8, defective=0, operator="复检员", note="通过"))
         self.db.act("B", dict(action="close", revision=1, sampled="", defective="", operator="签收人", note="确认"))
         self.inspect(A.replace("A,", "NEW,", 1))
-        later = self.db.archive_handoff(dict(request_id=str(uuid4()), operator="晚班", line="L1"))
-        result = self.db.compare_archives(later["id"], earlier["id"])
+        later = self.db.archive_handoff(dict(request_id=str(uuid4()), operator="晚班<甲>", line="L1"))
+        result = self.db.compare_archives(later["id"], earlier["id"], include_hashes=True)
         self.assertEqual(result["earlier"], earlier)
         self.assertEqual(result["later"], later)
         self.assertEqual([item["record_id"] for item in result["earlier_only"]], ["B"])
@@ -116,6 +117,16 @@ class QualityTest(unittest.TestCase):
         self.assertEqual([item["record_id"] for item in result["earlier_ambiguous"]], ["'=A"])
         self.assertEqual([item["record_id"] for item in result["later_ambiguous"]], ["'=A"])
         self.assertEqual(self.db.archived_csv(earlier["id"]), old_csv)
+        report = comparison_report(result)
+        self.assertIn("晚班&lt;甲&gt;", report)
+        self.assertIn("较早值", report)
+        self.assertIn("最近复检不良数", report)
+        self.assertIn(result["source_hashes"][0], report)
+        self.assertIn("较早留档待核对记录号", report)
+        self.assertNotIn("晚班<甲>", report)
+        self.assertEqual(report, comparison_report(self.db.compare_archives(
+            earlier["id"], later["id"], include_hashes=True)))
+
         other = self.db.archive_handoff(dict(request_id=str(uuid4()), operator="全部产线"))
         with self.assertRaisesRegex(ValueError, "相同产线范围"):
             self.db.compare_archives(earlier["id"], other["id"])

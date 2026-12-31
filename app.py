@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
+from archive_comparison_report import comparison_report
 from inspection_report import inspection_report
 from quality import CHINESE_HEADERS, Conflict, Station, now, restore_backup
 
@@ -99,13 +100,20 @@ class Handler(BaseHTTPRequestHandler):
                 ))
             except ValueError as error:
                 self.result({"error": str(error)}, 400)
-        elif url.path == "/api/handoff-comparison":
+        elif url.path in ("/api/handoff-comparison", "/handoff-comparison.html"):
             ids = [args.get(key, [""])[0] for key in ("first", "second")]
             if any(not value.isascii() or not value.isdecimal() or len(value) > 15 for value in ids):
                 self.result({"error": "请选择两份有效的交班留档"}, 400)
                 return
             try:
-                self.result(station.compare_archives(int(ids[0]), int(ids[1])))
+                for_download = url.path.endswith(".html")
+                comparison = station.compare_archives(int(ids[0]), int(ids[1]), include_hashes=for_download)
+                if for_download:
+                    old, new = comparison["earlier"]["id"], comparison["later"]["id"]
+                    self.send(200, comparison_report(comparison).encode(), "text/html",
+                              f"handoff-comparison-{old}-{new}.html", f"交班留档对照-{old}-{new}.html")
+                else:
+                    self.result(comparison)
             except LookupError as error:
                 self.result({"error": str(error)}, 404)
             except ValueError as error:

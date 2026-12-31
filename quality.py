@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
+from hashlib import sha256
 from uuid import UUID
 
 FIELDS = ("record_id", "line", "lot", "shift", "inspector", "sampled", "defective", "defect", "inspected_on")
@@ -361,7 +362,7 @@ class Station:
         cursor = visible[-1]["id"] if len(rows) > 20 else None
         return dict(items=visible, next_before=cursor)
 
-    def compare_archives(self, first_id, second_id):
+    def compare_archives(self, first_id, second_id, *, include_hashes=False):
         if first_id == second_id:
             raise ValueError("请选择两份不同的交班留档")
         with self.db() as db:
@@ -395,7 +396,7 @@ class Station:
         metadata = [dict(item) for item in archives]
         for entry in metadata:
             del entry["content"]
-        return dict(
+        comparison = dict(
             earlier=metadata[0], later=metadata[1],
             earlier_only=[_archive_item(v) for k, v in before.items() if k not in after],
             later_only=[_archive_item(v) for k, v in after.items() if k not in before],
@@ -403,6 +404,11 @@ class Station:
             earlier_ambiguous=list(map(_archive_item, before_ambiguous)),
             later_ambiguous=list(map(_archive_item, after_ambiguous)),
         )
+        if include_hashes:
+            comparison["source_hashes"] = [
+                sha256(item["content"].encode("utf-8")).hexdigest() for item in archives
+            ]
+        return comparison
 
     def archived_csv(self, archive_id):
         with self.db() as db:

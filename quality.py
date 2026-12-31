@@ -79,7 +79,25 @@ def counts(sampled, defective):
     return n, d
 
 
-def parse_csv(raw):
+class ImportProblems:
+    def __init__(self):
+        self.rows = []
+        self.has_invalid = False
+
+    def add(self, line, message, *, conflict=False):
+        self.rows.append((line, message))
+        self.has_invalid = self.has_invalid or not conflict
+
+    def check(self):
+        if not self.rows:
+            return
+        messages = [message for _, message in sorted(self.rows, key=lambda item: item[0])]
+        problem = (ValueError if self.has_invalid else Conflict)(messages[0])
+        problem.import_details = dict(row_errors=messages[:20], error_count=len(messages))
+        raise problem
+
+
+def parse_csv(raw, problems=None):
     if not isinstance(raw, str):
         raise ValueError("请选择 UTF-8 CSV")
     reader = csv.reader(io.StringIO(raw.removeprefix("\ufeff"), newline=""), strict=True)
@@ -92,40 +110,53 @@ def parse_csv(raw):
         raise ValueError("表头有重复列，同一字段的中英文列名只能保留一个")
     if len(canonical) != len(FIELDS) or set(canonical) != set(FIELDS):
         raise ValueError("表头应包含 " + "、".join(CHINESE_HEADERS) + "（也可使用对应的英文列名）")
+    own_problems = problems is None
+    if own_problems:
+        problems = ImportProblems()
     rows = []
+    read_count = 0
     next_line = reader.line_num + 1
     try:
         for values in reader:
             start_line, next_line = next_line, reader.line_num + 1
             if not values:
                 continue
-            if len(rows) >= 10000:
-                raise ValueError("每次最多 10000 条")
-            if len(values) != len(canonical):
-                raise ValueError("列数与表头不一致")
-            source = dict(zip(canonical, values))
-            row = {f: text(source[f], f) for f in FIELDS[:5]}
+            read_count += 1
+            if read_count > 10000:
+                problems.add(start_line, f"CSV 第 {start_line} 行：每次最多 10000 条")
+                break
             try:
-                day = date.fromisoformat(source["inspected_on"])
-                if day.isoformat() != source["inspected_on"]:
-                    raise ValueError
-            except ValueError as e:
-                raise ValueError("检验日期须为 YYYY-MM-DD") from e
-            row["inspected_on"] = day.isoformat()
-            n, d = counts(source["sampled"], source["defective"])
-            description = source["defect"].strip()
-            row.update(sampled=n, defective=d, defect=text(description, "缺陷描述") if d or description else "")
-            rows.append((start_line, row))
-    except csv.Error as e:
+                rows.append((start_line, _inspection_row(canonical, values)))
+            except ValueError as error:
+                problems.add(start_line, f"CSV 第 {start_line} 行：{error}")
+    except csv.Error:
         location = f"第 {next_line} 行"
         if reader.line_num > next_line:
             location += f"起（读至第 {reader.line_num} 行）"
-        raise ValueError(f"CSV {location}无法解析，请检查引号是否成对、字段是否过长") from e
-    except ValueError as e:
-        raise ValueError(f"CSV 第 {start_line} 行：{e}") from e
-    if not rows:
+        problems.add(next_line, f"CSV {location}无法解析，请检查引号是否成对、字段是否过长")
+    if own_problems:
+        problems.check()
+    if not rows and not problems.rows:
         raise ValueError("文件中没有抽检记录")
     return rows
+
+
+def _inspection_row(columns, values):
+    if len(values) != len(columns):
+        raise ValueError("列数与表头不一致")
+    source = dict(zip(columns, values))
+    row = {name: text(source[name], name) for name in FIELDS[:5]}
+    try:
+        day = date.fromisoformat(source["inspected_on"])
+        if day.isoformat() != source["inspected_on"]:
+            raise ValueError
+    except ValueError as error:
+        raise ValueError("检验日期须为 YYYY-MM-DD") from error
+    row["inspected_on"] = day.isoformat()
+    n, d = counts(source["sampled"], source["defective"])
+    description = source["defect"].strip()
+    row.update(sampled=n, defective=d, defect=text(description, "缺陷描述") if d or description else "")
+    return row
 
 
 def save_snapshot(source, destination):
@@ -193,28 +224,32 @@ class Station:
             save_snapshot(source, destination)
 
     def ingest(self, raw, preview=False):
-        rows = parse_csv(raw)
-        new = duplicate = issues = 0
-        seen = {}
+        problems = ImportProblems()
+        rows = parse_csv(raw, problems)
+        duplicate = issues = 0
+        pending = {}
         with self.db() as db:
-            db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN" if preview else "BEGIN IMMEDIATE")
             for line_no, row in rows:
                 key = row["record_id"]
-                old = seen.get(key)
+                old = pending.get(key)
                 if old is None:
                     old = db.execute("SELECT * FROM inspections WHERE record_id=?", (key,)).fetchone()
                 if old is not None:
                     if any(old[f] != row[f] for f in FIELDS):
-                        raise Conflict(f"CSV 第 {line_no} 行：记录号 {key} 内容冲突，本批未写入")
-                    duplicate += 1
+                        problems.add(line_no, f"CSV 第 {line_no} 行：记录号 {key} 内容冲突，本批未写入",
+                                     conflict=True)
+                    else:
+                        duplicate += 1
                     continue
-                seen[key] = row
-                new += 1
+                pending[key] = row
                 issues += int(row["defective"] > 0)
-                if not preview:
+            problems.check()
+            if not preview:
+                for row in pending.values():
                     db.execute("INSERT INTO inspections VALUES (?,?,?,?,?,?,?,?,?,?,?,0)",
                                (*[row[f] for f in FIELDS], now(), STATES[0] if row["defective"] else "抽检无异常"))
-        return dict(added=new, repeated=duplicate, issues=issues)
+        return dict(added=len(pending), repeated=duplicate, issues=issues)
 
     def records(self):
         with self.db() as db:

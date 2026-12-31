@@ -37,12 +37,22 @@ async function verify() {
     const chineseHeader = templateBytes.toString('utf8');
     assert.equal(chineseHeader.trim().split(/\r?\n/).length, 1);
     assert.match(chineseHeader, /首检记录号,产线,批次/);
+    const broken = chineseHeader + 'BAD-QTY,包装线,B1,早,Lin,0,1,label,2026-12-20\n' +
+      'BAD-DATE,包装线,B1,早,Lin,8,1,label,2026-02-30\n';
+    await page.locator('#file').setInputFiles({name:'broken-rows.csv', mimeType:'text/csv', buffer:Buffer.from(broken)});
+    await page.getByText('发现 2 处需修正。', {exact:true}).waitFor();
+    const invalidRows = page.getByRole('list', {name:'CSV 需要修正的行'});
+    await invalidRows.getByText(/第 2 行：抽检数/).waitFor();
+    await invalidRows.getByText(/第 3 行：检验日期/).waitFor();
+    assert.ok(await page.locator('#confirmImport').isDisabled());
+    assert.deepEqual(await (await page.request.get(url+'/api/records')).json(), []);
     const prefix = 'record_id,line,lot,shift,inspector,sampled,defective,defect,inspected_on\nQC-1,';
     // GBK bytes for 包装线. The rest of the fixture uses ASCII shared by both encodings.
     const bytes = Buffer.concat([Buffer.from(prefix), Buffer.from('b0fcd7b0cfdf', 'hex'),
       Buffer.from(',B-1,A,Li,10,1,label,2026-12-10\n')]);
     await page.locator('#file').setInputFiles({name: 'shift.csv', mimeType: 'text/csv', buffer: bytes});
     await page.getByText(/文件与所选编码不匹配/).waitFor();
+    assert.ok(await invalidRows.isHidden());
     assert.ok(await page.locator('#confirmImport').isDisabled());
     assert.deepEqual(await (await page.request.get(url+'/api/records')).json(), []);
     await page.getByLabel('文件编码').selectOption('gb18030');
@@ -393,7 +403,19 @@ async function verify() {
     await page.getByRole('button', {name:'清空所选留档'}).click();
     assert.ok(await page.getByRole('button', {name:'对照所选留档'}).isDisabled());
     assert.equal(await compared.locator('details').count(), 0);
-    console.log('CSV imported with GB18030, survived a lost response, and kept a new preview when an earlier response arrived.');
+    await page.getByRole('button', {name:'导入抽检',exact:true}).click();
+    const race = importFixture('PREVIEW-RACE');
+    await page.locator('#file').setInputFiles(race);
+    await page.locator('#excerpt').getByText(/PREVIEW-RACE/).waitFor();
+    const stored = await page.request.post(url+'/api/import',{
+      data:{csv:race.buffer.toString('utf8').replace('LOT-PREVIEW-RACE','OTHER-LOT')},
+    });
+    assert.ok(stored.ok());
+    await page.getByRole('button', {name:'确认导入'}).click();
+    await page.locator('#preview').getByText(/PREVIEW-RACE 内容冲突/).waitFor();
+    assert.ok(await page.getByRole('button', {name:'确认导入'}).isDisabled());
+    await page.getByRole('button', {name:'关闭',exact:true}).click();
+    console.log('CSV preview collected multiple row faults, declined a newly conflicting import, and kept retries for a lost response.');
   } finally {
     lines.close();
     try { if (browser) await browser.close(); }

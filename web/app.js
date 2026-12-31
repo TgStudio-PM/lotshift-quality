@@ -43,6 +43,8 @@ async function api(path, data) {
   if (!res.ok) {
     const error = Error(result.error || "读取失败，请刷新");
     error.status = res.status;
+    error.rowErrors = result.row_errors;
+    error.rowErrorCount = result.error_count;
     throw error;
   }
   return result;
@@ -626,6 +628,22 @@ $("archiveForm").onsubmit = async (event) => {
 };
 $("retryArchive").onclick = () => saveArchive(pendingArchive);
 
+function importErrors(error) {
+  const list = $("previewErrors");
+  const items = error?.rowErrors || [];
+  list.hidden = items.length < 2;
+  list.replaceChildren(...(list.hidden ? [] : items.map(message => {
+    const entry = document.createElement("li");
+    entry.textContent = message;
+    return entry;
+  })));
+  if (error) {
+    const count = error.rowErrorCount || items.length;
+    $("preview").textContent = list.hidden ? error.message :
+      "发现 " + count + " 处需修正" +
+      (count > items.length ? "，以下列出前 " + items.length + " 处。" : "。");
+  }
+}
 function setImportInputs(disabled) {
   for (const id of ["file", "encoding", "sample"]) $(id).disabled = disabled;
 }
@@ -638,6 +656,7 @@ function openImport() {
   $("excerpt").hidden = true;
   $("confirmImport").disabled = true;
   $("preview").textContent = "尚未选择数据";
+  importErrors();
   $("dialog").showModal();
 }
 async function preview(read) {
@@ -645,6 +664,7 @@ async function preview(read) {
   csvText = "";
   $("confirmImport").disabled = true;
   $("preview").textContent = "正在读取…";
+  importErrors();
   $("excerpt").hidden = true;
   try {
     const value = await read();
@@ -663,7 +683,7 @@ async function preview(read) {
       " 条";
     $("confirmImport").disabled = result.added === 0;
   } catch (e) {
-    if (token === importRequest) $("preview").textContent = e.message;
+    if (token === importRequest) importErrors(e);
   }
 }
 function previewFile() {
@@ -704,13 +724,16 @@ $("confirmImport").onclick = async () => {
     result = await api("/api/import", { csv: csvText });
   } catch (error) {
     const message = "未取得成功的导入结果。可重试同一份文件。 " + error.message;
-    if (currentDialog()) $("preview").textContent = message;
+    if (currentDialog() && (error.status === 400 || error.status === 409)) {
+      csvText = "";
+      importErrors(error);
+    } else if (currentDialog()) $("preview").textContent = message;
     else notice(message);
     return;
   } finally {
     if (currentDialog()) {
       setImportInputs(false);
-      submit.disabled = false;
+      submit.disabled = !csvText;
     }
   }
   if (currentDialog()) {
